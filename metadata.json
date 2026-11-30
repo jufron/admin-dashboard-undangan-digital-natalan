@@ -1,0 +1,6 @@
+{
+  "name": "Daftar Tamu Undangan — Firestore Dashboard",
+  "description": "Dashboard operasional tim acara untuk memantau, memfilter, dan mengekspor daftar tamu undangan dari Firebase Firestore ke Excel (.xlsx) dan Google Sheets.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

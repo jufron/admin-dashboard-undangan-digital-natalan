@@ -1,0 +1,671 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { User } from 'firebase/auth';
+import { onSnapshot } from 'firebase/firestore';
+import {
+  Download,
+  FileSpreadsheet,
+  Menu,
+  QrCode,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
+import {
+  buildCollectionRef,
+  DEFAULT_DATABASE_ID,
+  getAccessToken,
+  getTargetFirestore,
+  googleSignIn,
+  handleFirestoreError,
+  initAuth,
+  logoutGoogle,
+  markGuestCheckIn,
+  scanCommonCollections,
+  TARGET_PROJECT_ID,
+} from './lib/firebase';
+import { getRegistrationCodeMeta } from './lib/registration-code';
+import {
+  analyzeSchema,
+  computeSummary,
+  isInternalField,
+  normalizeGuestRows,
+} from './lib/schema-adapter';
+import { exportGuestsToExcel } from './lib/export-excel';
+import {
+  FirestoreErrorInfo,
+  GuestRawDocument,
+  NormalizedGuestRow,
+  OperationType,
+  RsvpCategory,
+} from './types/guest';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Sidebar } from './components/Sidebar';
+import { KpiStrip } from './components/KpiStrip';
+import { GuestTable, SortDirection } from './components/GuestTable';
+import { DocumentDrawer } from './components/DocumentDrawer';
+import { GoogleSheetsModal } from './components/GoogleSheetsModal';
+import { QrCheckInModal } from './components/QrCheckInModal';
+
+const STORAGE_COLLECTION_KEY = 'guest_dashboard_collection_path_v2';
+const STORAGE_RECENT_KEY = 'guest_dashboard_recent_collections';
+const STORAGE_LEGACY_DB_KEY = 'guest_dashboard_database_id';
+const STORAGE_LEGACY_COLLECTION_KEY = 'guest_dashboard_collection_path';
+
+function loadStoredString(key: string, fallback: string): string {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function loadStoredArray(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function DashboardApp() {
+  const [collectionPath, setCollectionPath] = useState<string>(() =>
+    loadStoredString(STORAGE_COLLECTION_KEY, 'rsvps')
+  );
+  const [recentCollections, setRecentCollections] = useState<string[]>(() =>
+    loadStoredArray(STORAGE_RECENT_KEY)
+  );
+  const databaseId = DEFAULT_DATABASE_ID;
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    try {
+      localStorage.removeItem(STORAGE_LEGACY_DB_KEY);
+      localStorage.removeItem(STORAGE_LEGACY_COLLECTION_KEY);
+    } catch {
+      // Ignore storage failures
+    }
+  }, []);
+
+  const [rawDocs, setRawDocs] = useState<GuestRawDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorInfo, setErrorInfo] = useState<FirestoreErrorInfo | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+
+  // Schema mapping overrides (user-configurable in Sidebar)
+  const [nameFieldOverride, setNameFieldOverride] = useState<string | null>(null);
+  const [statusFieldOverride, setStatusFieldOverride] = useState<string | null>(null);
+  const [paxFieldOverride, setPaxFieldOverride] = useState<string | null>(null);
+  const [visibleColumnKeys, setVisibleColumnKeys] = useState<string[] | null>(null);
+
+  // Filtering & sorting
+  const [searchQuery, setSearchQuery] = useState('');
+  const [rsvpFilter, setRsvpFilter] = useState<RsvpCategory>('all');
+  const [sortKey, setSortKey] = useState<string>('__checkin__');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+
+  // Panels & modals
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [selectedGuestId, setSelectedGuestId] = useState<string | null>(null);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+
+  // Google Sheets OAuth state (token strictly in memory)
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (user, token) => {
+        setGoogleUser(user);
+        setAccessToken(token);
+      },
+      () => {
+        setGoogleUser(null);
+        setAccessToken(null);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  // Subscribe directly via Firebase JS SDK (without REST probe blocking)
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | undefined;
+
+    setLoading(true);
+    setErrorInfo(null);
+    setRawDocs([]);
+
+    try {
+      const db = getTargetFirestore(databaseId);
+      const colRef = buildCollectionRef(db, collectionPath);
+
+      unsubscribe = onSnapshot(
+        colRef,
+        (snapshot) => {
+          if (cancelled) return;
+          const docs: GuestRawDocument[] = snapshot.docs.map((d) => ({
+            id: d.id,
+            data: d.data() as Record<string, unknown>,
+          }));
+          setRawDocs(docs);
+          setLastSyncedAt(new Date());
+          setLoading(false);
+          setErrorInfo(null);
+        },
+        (error) => {
+          if (cancelled) return;
+          const info = handleFirestoreError(
+            error,
+            OperationType.LIST,
+            collectionPath
+          );
+          setErrorInfo(info);
+          setLoading(false);
+        }
+      );
+    } catch (err) {
+      const info = handleFirestoreError(
+        err,
+        OperationType.LIST,
+        collectionPath
+      );
+      setErrorInfo(info);
+      setLoading(false);
+    }
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [collectionPath, databaseId, reloadNonce]);
+
+  // Analyze schema whenever documents arrive
+  const schema = useMemo(() => analyzeSchema(rawDocs), [rawDocs]);
+
+  const effectiveNameField = nameFieldOverride ?? schema.detectedNameField;
+  const effectiveStatusField = statusFieldOverride ?? schema.detectedStatusField;
+  const effectivePaxField = paxFieldOverride ?? schema.detectedPaxField;
+
+  const effectiveVisibleColumns = useMemo(() => {
+    if (visibleColumnKeys !== null) {
+      const validSet = new Set(visibleColumnKeys);
+      const filtered = schema.fields.filter((f) => validSet.has(f.key));
+      if (filtered.length > 0) return filtered;
+    }
+    const cleanFields = schema.fields.filter((f) => !isInternalField(f.key));
+    return (cleanFields.length > 0 ? cleanFields : schema.fields).slice(0, 10);
+  }, [schema.fields, visibleColumnKeys]);
+
+  const normalizedRows = useMemo(
+    () =>
+      normalizeGuestRows(rawDocs, schema, {
+        nameField: effectiveNameField,
+        statusField: effectiveStatusField,
+        paxField: effectivePaxField,
+      }),
+    [rawDocs, schema, effectiveNameField, effectiveStatusField, effectivePaxField]
+  );
+
+  const summary = useMemo(
+    () => computeSummary(normalizedRows),
+    [normalizedRows]
+  );
+
+  const selectedGuest = useMemo(
+    () =>
+      selectedGuestId
+        ? normalizedRows.find((r) => r.id === selectedGuestId) ?? null
+        : null,
+    [normalizedRows, selectedGuestId]
+  );
+
+  const filteredAndSortedRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = normalizedRows.filter((row) => {
+      if (rsvpFilter === 'checked-in' && !row.checkedIn) {
+        return false;
+      }
+      if (rsvpFilter === 'not-checked-in' && row.checkedIn) {
+        return false;
+      }
+      if (
+        (rsvpFilter === 'confirmed' ||
+          rsvpFilter === 'declined' ||
+          rsvpFilter === 'pending') &&
+        row.rsvpStatus !== rsvpFilter
+      ) {
+        return false;
+      }
+      if (q && !row.searchBlob.includes(q)) {
+        return false;
+      }
+      return true;
+    });
+
+    const sorted = [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === '__checkin__') {
+        cmp = Number(a.checkedIn) - Number(b.checkedIn);
+        if (cmp === 0) cmp = a.displayName.localeCompare(b.displayName, 'id');
+      } else if (sortKey === '__code__') {
+        const ca = getRegistrationCodeMeta(a.id, a.raw).digits6;
+        const cb = getRegistrationCodeMeta(b.id, b.raw).digits6;
+        cmp = ca.localeCompare(cb);
+      } else if (sortKey === '__rsvp__') {
+        const rank: Record<NormalizedGuestRow['rsvpStatus'], number> = {
+          confirmed: 0,
+          pending: 1,
+          declined: 2,
+        };
+        cmp = rank[a.rsvpStatus] - rank[b.rsvpStatus];
+        if (cmp === 0) cmp = a.displayName.localeCompare(b.displayName, 'id');
+      } else if (sortKey === '__pax__') {
+        cmp = a.paxCount - b.paxCount;
+      } else if (sortKey === '__id__') {
+        cmp = a.id.localeCompare(b.id);
+      } else {
+        const va = a.sortValues[sortKey] ?? '';
+        const vb = b.sortValues[sortKey] ?? '';
+        if (typeof va === 'number' && typeof vb === 'number') {
+          cmp = va - vb;
+        } else {
+          cmp = String(va).localeCompare(String(vb), 'id');
+        }
+      }
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+
+    return sorted;
+  }, [normalizedRows, searchQuery, rsvpFilter, sortKey, sortDir]);
+
+  const handleApplyCollectionPath = (nextPath: string) => {
+    const trimmed = nextPath.trim();
+    if (!trimmed) return;
+    setCollectionPath(trimmed);
+    setNameFieldOverride(null);
+    setStatusFieldOverride(null);
+    setPaxFieldOverride(null);
+    setVisibleColumnKeys(null);
+    setSelectedGuestId(null);
+
+    try {
+      localStorage.setItem(STORAGE_COLLECTION_KEY, trimmed);
+      const nextRecent = [
+        trimmed,
+        ...recentCollections.filter((item) => item !== trimmed),
+      ].slice(0, 6);
+      setRecentCollections(nextRecent);
+      localStorage.setItem(STORAGE_RECENT_KEY, JSON.stringify(nextRecent));
+    } catch {
+      // Ignore storage failures
+    }
+  };
+
+  const handleToggleColumn = (key: string) => {
+    const current = new Set(effectiveVisibleColumns.map((f) => f.key));
+    if (current.has(key)) {
+      if (current.size <= 1) return; // Keep at least 1 column visible
+      current.delete(key);
+    } else {
+      current.add(key);
+    }
+    setVisibleColumnKeys(Array.from(current));
+  };
+
+  const handleSelectAllColumns = () => {
+    setVisibleColumnKeys(schema.fields.map((f) => f.key));
+  };
+
+  const handleResetDefaultColumns = () => {
+    setVisibleColumnKeys(null);
+  };
+
+  const handleSort = (key: string) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('asc');
+    }
+  };
+
+  const handleToggleCheckIn = async (
+    guest: NormalizedGuestRow,
+    nextCheckedIn: boolean
+  ) => {
+    await markGuestCheckIn(databaseId, collectionPath, guest.id, nextCheckedIn);
+    setExportFeedback(
+      nextCheckedIn
+        ? `${guest.displayName} berhasil dicentang hadir.`
+        : `Status hadir ${guest.displayName} dibatalkan.`
+    );
+    setTimeout(() => setExportFeedback(null), 3500);
+  };
+
+  const handleExportExcel = () => {
+    if (filteredAndSortedRows.length === 0) return;
+    const fileName = exportGuestsToExcel(
+      filteredAndSortedRows,
+      effectiveVisibleColumns,
+      collectionPath
+    );
+    setExportFeedback(`File ${fileName} berhasil diunduh.`);
+    setTimeout(() => setExportFeedback(null), 4000);
+  };
+
+  const handleOpenSheetsModal = async () => {
+    const existingToken = await getAccessToken();
+    if (!existingToken) {
+      setAccessToken(null);
+    }
+    setSheetsModalOpen(true);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setIsSigningIn(true);
+    try {
+      const res = await googleSignIn();
+      if (res) {
+        setGoogleUser(res.user);
+        setAccessToken(res.accessToken);
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleGoogleLogout = async () => {
+    await logoutGoogle();
+    setGoogleUser(null);
+    setAccessToken(null);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      <Sidebar
+        collectionPath={collectionPath}
+        onApplyCollectionPath={handleApplyCollectionPath}
+        recentCollections={recentCollections}
+        databaseId={databaseId}
+        schema={schema}
+        nameField={effectiveNameField}
+        statusField={effectiveStatusField}
+        paxField={effectivePaxField}
+        onChangeNameField={setNameFieldOverride}
+        onChangeStatusField={setStatusFieldOverride}
+        onChangePaxField={setPaxFieldOverride}
+        visibleColumns={effectiveVisibleColumns.map((c) => c.key)}
+        onToggleColumn={handleToggleColumn}
+        onSelectAllColumns={handleSelectAllColumns}
+        onResetDefaultColumns={handleResetDefaultColumns}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar (Clean 3-Zone Contract) */}
+        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg"
+              aria-label="Buka panel koleksi Firestore"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <h1 className="text-base sm:text-lg font-semibold text-slate-900 tracking-tight whitespace-nowrap truncate">
+              Daftar Tamu Undangan
+            </h1>
+          </div>
+
+          <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
+            <span className="font-mono text-slate-700">{TARGET_PROJECT_ID}</span>
+            <span aria-hidden="true">/</span>
+            <span className="font-mono text-slate-900 font-medium">
+              {collectionPath}
+            </span>
+            {lastSyncedAt && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  {lastSyncedAt.toLocaleTimeString('id-ID', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setQrModalOpen(true)}
+              disabled={normalizedRows.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>Scan QR</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={filteredAndSortedRows.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              title="Unduh Excel (.xlsx)"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Unduh Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenSheetsModal}
+              disabled={filteredAndSortedRows.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              title="Ekspor ke Google Sheets"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Google Sheets</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Main Content Viewport */}
+        <main className="flex-1 p-4 sm:p-6 space-y-5 max-w-[1440px] w-full mx-auto">
+          {exportFeedback && (
+            <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between gap-3">
+              <span>{exportFeedback}</span>
+              <button
+                type="button"
+                onClick={() => setExportFeedback(null)}
+                className="text-emerald-700 hover:text-emerald-900"
+                aria-label="Tutup notifikasi"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* KPI Summary Strip */}
+          <KpiStrip summary={summary} loading={loading} />
+
+          {/* Search & Segmented Check-In / RSVP Filter Toolbar */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari nama tamu, kode 6 digit, UID, atau kontak..."
+                className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  aria-label="Hapus pencarian"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
+              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                {(
+                  [
+                    { id: 'all', label: 'Semua', count: summary.totalGuests },
+                    {
+                      id: 'checked-in',
+                      label: 'Sudah Hadir',
+                      count: summary.checkedInGuests,
+                    },
+                    {
+                      id: 'not-checked-in',
+                      label: 'Belum Check-In',
+                      count: summary.notCheckedInGuests,
+                    },
+                    {
+                      id: 'declined',
+                      label: 'Tidak Hadir',
+                      count: summary.declinedGuests,
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const active = rsvpFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setRsvpFilter(tab.id)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {tab.label}{' '}
+                      <span className="font-mono tabular-nums text-slate-400 ml-1">
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="p-2 bg-white border border-slate-200 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
+                title="Muat ulang data Firestore"
+                aria-label="Muat ulang data Firestore"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Row count & quick hint */}
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <div>
+              Menampilkan{' '}
+              <span className="font-mono font-medium text-slate-900 tabular-nums">
+                {filteredAndSortedRows.length.toLocaleString('id-ID')}
+              </span>{' '}
+              dari{' '}
+              <span className="font-mono tabular-nums">
+                {normalizedRows.length.toLocaleString('id-ID')}
+              </span>{' '}
+              dokumen
+              <span className="hidden sm:inline">
+                {' '}
+                · Klik baris tamu untuk memeriksa detail dokumen atau Scan QR untuk check-in
+              </span>
+            </div>
+          </div>
+
+          {/* Main Data Grid */}
+          <GuestTable
+            rows={filteredAndSortedRows}
+            totalUnfilteredCount={normalizedRows.length}
+            visibleFields={effectiveVisibleColumns}
+            statusField={effectiveStatusField}
+            paxField={effectivePaxField}
+            loading={loading}
+            errorInfo={errorInfo}
+            dbDiagnostic={null}
+            databaseId={databaseId}
+            collectionPath={collectionPath}
+            sortKey={sortKey}
+            sortDir={sortDir}
+            onSort={handleSort}
+            onSelectGuest={(guest) => setSelectedGuestId(guest.id)}
+            onToggleCheckIn={handleToggleCheckIn}
+            onRetry={() => setReloadNonce((n) => n + 1)}
+            onResetFilters={() => {
+              setSearchQuery('');
+              setRsvpFilter('all');
+            }}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onSelectCollection={handleApplyCollectionPath}
+            onScanCollections={() => scanCommonCollections(databaseId)}
+          />
+        </main>
+      </div>
+
+      {/* Document Inspector Drawer */}
+      <DocumentDrawer
+        guest={selectedGuest}
+        collectionPath={collectionPath}
+        fields={schema.fields}
+        onClose={() => setSelectedGuestId(null)}
+        onToggleCheckIn={handleToggleCheckIn}
+      />
+
+      {/* Camera QR Check-In Modal */}
+      <QrCheckInModal
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        rows={normalizedRows}
+        databaseId={databaseId}
+        collectionPath={collectionPath}
+        onSearchApplied={(q) => {
+          setRsvpFilter('all');
+          setSearchQuery(q);
+        }}
+        onToggleCheckIn={handleToggleCheckIn}
+      />
+
+      {/* Google Sheets Export Modal */}
+      <GoogleSheetsModal
+        open={sheetsModalOpen}
+        onClose={() => setSheetsModalOpen(false)}
+        rows={filteredAndSortedRows}
+        columns={effectiveVisibleColumns}
+        collectionPath={collectionPath}
+        googleUser={googleUser}
+        accessToken={accessToken}
+        isSigningIn={isSigningIn}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleLogout={handleGoogleLogout}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <DashboardApp />
+    </ErrorBoundary>
+  );
+}
