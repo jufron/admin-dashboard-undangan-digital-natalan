@@ -25,6 +25,7 @@ import {
 } from '../types/guest';
 import { TARGET_PROJECT_ID } from '../lib/firebase';
 import { getRegistrationCodeMeta } from '../lib/registration-code';
+import { extractGuestPartyAndSeats } from '../lib/guest-details';
 
 export type SortDirection = 'asc' | 'desc';
 
@@ -493,8 +494,25 @@ service cloud.firestore {
     );
   };
 
+  const dedicatedKeys = new Set([
+    'namalengkap',
+    'name',
+    'nama',
+    'kursilabels',
+    'kursi_labels',
+    'nomorkursi',
+    'kursi',
+    'namapendamping',
+    'nama_pendamping',
+    'pengikut',
+    'pendamping',
+  ]);
+
   const displayFields = visibleFields.filter(
-    (f) => f.key !== statusField && f.key !== paxField
+    (f) =>
+      f.key !== statusField &&
+      f.key !== paxField &&
+      !dedicatedKeys.has(f.key.toLowerCase())
   );
 
   const isUpdatePermissionDenied =
@@ -568,7 +586,7 @@ service cloud.firestore {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
-                <th className="py-2.5 px-3.5 w-12 text-right font-mono">#</th>
+                <th className="py-2.5 px-3.5 w-11 text-right font-mono">#</th>
                 <th className="py-2.5 px-3.5 whitespace-nowrap">
                   <button
                     type="button"
@@ -589,14 +607,24 @@ service cloud.firestore {
                     {renderSortIcon('__code__')}
                   </button>
                 </th>
-                <th className="py-2.5 px-3.5 whitespace-nowrap">
+                <th className="py-2.5 px-3.5 whitespace-nowrap min-w-[230px]">
                   <button
                     type="button"
-                    onClick={() => onSort('__rsvp__')}
+                    onClick={() => onSort('__name__')}
                     className="inline-flex items-center gap-1.5 hover:text-slate-900"
                   >
-                    <span>Status RSVP</span>
-                    {renderSortIcon('__rsvp__')}
+                    <span>Tamu &amp; Pengikut / Yang Bersama</span>
+                    {renderSortIcon('__name__')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3.5 whitespace-nowrap min-w-[180px]">
+                  <button
+                    type="button"
+                    onClick={() => onSort('__seats__')}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-900"
+                  >
+                    <span>Nomor Kursi</span>
+                    {renderSortIcon('__seats__')}
                   </button>
                 </th>
                 <th className="py-2.5 px-3.5 whitespace-nowrap text-right">
@@ -607,6 +635,16 @@ service cloud.firestore {
                   >
                     <span>Pax</span>
                     {renderSortIcon('__pax__')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3.5 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => onSort('__rsvp__')}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-900"
+                  >
+                    <span>Status RSVP</span>
+                    {renderSortIcon('__rsvp__')}
                   </button>
                 </th>
                 {displayFields.map((field) => (
@@ -653,18 +691,19 @@ service cloud.firestore {
                     ? 'text-red-600'
                     : 'text-amber-600';
                 const codeMeta = getRegistrationCodeMeta(row.id, row.raw);
+                const partySeats = extractGuestPartyAndSeats(row);
                 const isUpdating = updatingId === row.id;
 
                 return (
                   <tr
                     key={row.id}
                     onClick={() => onSelectGuest(row)}
-                    className="h-10 hover:bg-slate-50 cursor-pointer transition-colors"
+                    className="hover:bg-slate-50 cursor-pointer transition-colors align-top"
                   >
-                    <td className="py-2 px-3.5 text-right text-xs font-mono text-slate-400 tabular-nums">
+                    <td className="py-3 px-3.5 text-right text-xs font-mono text-slate-400 tabular-nums">
                       {idx + 1}
                     </td>
-                    <td className="py-2 px-3.5 whitespace-nowrap">
+                    <td className="py-3 px-3.5 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={(e) => handleRowCheckIn(e, row)}
@@ -690,10 +729,58 @@ service cloud.firestore {
                         <span>{row.checkedIn ? 'Hadir' : 'Belum'}</span>
                       </button>
                     </td>
-                    <td className="py-2 px-3.5 font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                    <td className="py-3 px-3.5 font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                       {codeMeta.digits6}
                     </td>
-                    <td className="py-2 px-3.5 whitespace-nowrap">
+                    <td className="py-3 px-3.5 min-w-[230px] max-w-[340px]">
+                      <div className="font-semibold text-slate-900 text-sm leading-snug">
+                        {row.displayName}
+                      </div>
+                      {partySeats.companions.length > 0 ? (
+                        <div className="mt-1.5 space-y-0.5 text-xs text-slate-600">
+                          <div className="text-[11px] font-medium text-slate-400">
+                            Bersama ({partySeats.companions.length}):
+                          </div>
+                          {partySeats.companions.map((comp, cIdx) => (
+                            <div
+                              key={`${comp}-${cIdx}`}
+                              className="flex items-baseline gap-1.5 leading-snug text-slate-700"
+                            >
+                              <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                                {cIdx + 1}.
+                              </span>
+                              <span className="break-words">{comp}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        row.paxCount > 1 && (
+                          <div className="mt-1 text-xs text-slate-400">
+                            {row.paxCount} peserta (tanpa nama pengikut)
+                          </div>
+                        )
+                      )}
+                    </td>
+                    <td className="py-3 px-3.5 min-w-[180px] max-w-[280px]">
+                      {partySeats.seats.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {partySeats.seats.map((seat, sIdx) => (
+                            <span
+                              key={`${seat}-${sIdx}`}
+                              className="inline-block px-2 py-0.5 bg-slate-100 border border-slate-200 rounded text-xs font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap"
+                            >
+                              {seat}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                      {row.paxCount}
+                    </td>
+                    <td className="py-3 px-3.5 whitespace-nowrap">
                       <span className={`font-medium ${statusColor}`}>
                         {statusLabel}
                       </span>
@@ -705,18 +792,15 @@ service cloud.firestore {
                           </span>
                         )}
                     </td>
-                    <td className="py-2 px-3.5 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                      {row.paxCount}
-                    </td>
                     {displayFields.map((field) => {
                       const value = row.flatFields[field.key];
                       return (
                         <td
                           key={field.key}
-                          className={`py-2 px-3.5 max-w-[260px] truncate ${
+                          className={`py-3 px-3.5 max-w-[240px] truncate ${
                             field.isNumeric || field.isDateLike
                               ? 'font-mono tabular-nums text-slate-700'
-                              : 'text-slate-800'
+                              : 'text-slate-700'
                           } ${field.isNumeric ? 'text-right' : 'text-left'}`}
                           title={value}
                         >
@@ -724,7 +808,7 @@ service cloud.firestore {
                         </td>
                       );
                     })}
-                    <td className="py-2 px-3.5 text-right font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap max-w-[140px] truncate">
+                    <td className="py-3 px-3.5 text-right font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap max-w-[130px] truncate">
                       {row.id}
                     </td>
                   </tr>

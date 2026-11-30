@@ -121,9 +121,9 @@ const MESSAGE_CANDIDATES = [
 
 const PRIORITY_DISPLAY_ORDER = [
   'namalengkap',
-  'jumlahpeserta',
-  'namapendamping',
   'kursilabels',
+  'namapendamping',
+  'jumlahpeserta',
   'kategoritamu',
   'sumberundangan',
   'nomorhp',
@@ -131,6 +131,21 @@ const PRIORITY_DISPLAY_ORDER = [
   'alamat',
   'createdat',
 ];
+
+const FRIENDLY_FIELD_LABELS: Record<string, string> = {
+  namalengkap: 'Nama Tamu',
+  jumlahpeserta: 'Jumlah Pax',
+  namapendamping: 'Pengikut / Yang Bersama',
+  kursilabels: 'Nomor Kursi',
+  kursiids: 'ID Kursi',
+  kategoritamu: 'Kategori',
+  sumberundangan: 'Sumber Undangan',
+  nomorhp: 'No. HP / WA',
+  nomorhpkanonik: 'No. HP Kanonik',
+  googleemail: 'Email',
+  alamat: 'Alamat',
+  createdat: 'Waktu Daftar',
+};
 
 const INTERNAL_FIELDS = new Set([
   'phonehash',
@@ -281,6 +296,8 @@ export function flattenDocumentData(
 }
 
 export function humanizeFieldLabel(key: string): string {
+  const friendly = FRIENDLY_FIELD_LABELS[key.toLowerCase()];
+  if (friendly) return friendly;
   return key
     .replace(/\./g, ' · ')
     .replace(/[_-]+/g, ' ')

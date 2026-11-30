@@ -24,6 +24,7 @@ import {
   TARGET_PROJECT_ID,
 } from './lib/firebase';
 import { getRegistrationCodeMeta } from './lib/registration-code';
+import { extractGuestPartyAndSeats } from './lib/guest-details';
 import {
   analyzeSchema,
   computeSummary,
@@ -257,6 +258,12 @@ function DashboardApp() {
         const ca = getRegistrationCodeMeta(a.id, a.raw).digits6;
         const cb = getRegistrationCodeMeta(b.id, b.raw).digits6;
         cmp = ca.localeCompare(cb);
+      } else if (sortKey === '__name__') {
+        cmp = a.displayName.localeCompare(b.displayName, 'id');
+      } else if (sortKey === '__seats__') {
+        const sa = extractGuestPartyAndSeats(a).seats.join(', ');
+        const sb = extractGuestPartyAndSeats(b).seats.join(', ');
+        cmp = sa.localeCompare(sb, 'id', { numeric: true });
       } else if (sortKey === '__rsvp__') {
         const rank: Record<NormalizedGuestRow['rsvpStatus'], number> = {
           confirmed: 0,

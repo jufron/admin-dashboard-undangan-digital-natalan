@@ -19,6 +19,7 @@ import {
   findGuestByRegistrationCode,
   getRegistrationCodeMeta,
 } from '../lib/registration-code';
+import { extractGuestPartyAndSeats } from '../lib/guest-details';
 import { TARGET_PROJECT_ID } from '../lib/firebase';
 
 interface QrCheckInModalProps {
@@ -291,6 +292,7 @@ service cloud.firestore {
   const guestCodeMeta = liveGuest
     ? getRegistrationCodeMeta(liveGuest.id, liveGuest.raw)
     : null;
+  const partySeats = liveGuest ? extractGuestPartyAndSeats(liveGuest) : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -392,22 +394,42 @@ service cloud.firestore {
           </form>
 
           {/* Found Guest Verification Card */}
-          {liveGuest && guestCodeMeta && (
-            <div className="border border-slate-200 rounded-xl p-4 space-y-4 bg-white">
+          {liveGuest && guestCodeMeta && partySeats && (
+            <div className="border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 bg-white">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-xs text-slate-500">
-                    Cocok via {matchedBy}
+                    Cocok via {matchedBy} · Kode{' '}
+                    <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                      {guestCodeMeta.digits6}
+                    </span>
                   </div>
-                  <h3 className="text-lg font-semibold text-slate-900 truncate mt-0.5">
+                  <h3 className="text-xl font-bold text-slate-900 leading-snug mt-0.5 break-words">
                     {liveGuest.displayName}
                   </h3>
-                  <div className="text-xs font-mono text-slate-500 mt-0.5 break-all">
-                    Kode: {guestCodeMeta.digits6} · UID: {guestCodeMeta.uid}
+                  <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {liveGuest.flatFields.kategoriTamu && (
+                      <span>{liveGuest.flatFields.kategoriTamu}</span>
+                    )}
+                    {liveGuest.flatFields.kategoriTamu &&
+                      liveGuest.flatFields.sumberUndangan && (
+                        <span aria-hidden="true">·</span>
+                      )}
+                    {liveGuest.flatFields.sumberUndangan && (
+                      <span>{liveGuest.flatFields.sumberUndangan}</span>
+                    )}
+                    {liveGuest.flatFields.nomorHp && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {liveGuest.flatFields.nomorHp}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div
-                  className={`text-xs font-semibold shrink-0 ${
+                  className={`text-xs font-semibold shrink-0 pt-0.5 ${
                     liveGuest.checkedIn ? 'text-emerald-700' : 'text-amber-600'
                   }`}
                 >
@@ -415,36 +437,102 @@ service cloud.firestore {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-100 text-xs">
-                <div>
-                  <div className="text-slate-500">Jumlah Peserta</div>
-                  <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
-                    {liveGuest.paxCount} orang
+              {/* Seat Numbers & Total Pax Highlight */}
+              <div className="pt-3.5 border-t border-slate-200 flex items-start justify-between gap-4">
+                <div className="space-y-2 min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-xs font-medium text-slate-500">
+                      Nomor Kursi
+                    </span>
+                    {partySeats.seats.length > 0 && (
+                      <span className="text-xs font-mono text-slate-400 tabular-nums">
+                        ({partySeats.seats.length} kursi)
+                      </span>
+                    )}
+                  </div>
+                  {partySeats.seats.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {partySeats.seats.map((seat, idx) => (
+                        <span
+                          key={`${seat}-${idx}`}
+                          className="px-3 py-1.5 bg-slate-100 border border-slate-200 rounded-md text-base font-mono font-bold text-slate-900 tabular-nums"
+                        >
+                          {seat}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-sm text-slate-500">
+                      Nomor kursi belum ditentukan
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-right shrink-0">
+                  <div className="text-xs font-medium text-slate-500">
+                    Total Peserta
+                  </div>
+                  <div className="text-2xl font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                    {liveGuest.paxCount}
+                    <span className="text-xs font-sans font-normal text-slate-500 ml-1">
+                      org
+                    </span>
                   </div>
                 </div>
-                <div>
-                  <div className="text-slate-500">Nomor Kursi</div>
-                  <div className="font-mono font-medium text-slate-900 mt-0.5">
-                    {liveGuest.flatFields.kursiLabels || '—'}
-                  </div>
+              </div>
+
+              {/* Party / Companion / Follower Names */}
+              <div className="pt-3.5 border-t border-slate-100 space-y-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-500">
+                    Tamu &amp; Pengikut / Yang Bersama
+                  </span>
+                  <span className="text-xs font-mono text-slate-500 tabular-nums">
+                    {partySeats.companions.length > 0
+                      ? `1 + ${partySeats.companions.length} pengikut`
+                      : 'Tamu utama'}
+                  </span>
                 </div>
-                <div>
-                  <div className="text-slate-500">Pendamping</div>
-                  <div className="text-slate-800 mt-0.5">
-                    {liveGuest.flatFields.namaPendamping || '—'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Kategori · Sumber</div>
-                  <div className="text-slate-800 mt-0.5">
-                    {[
-                      liveGuest.flatFields.kategoriTamu,
-                      liveGuest.flatFields.sumberUndangan,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || '—'}
-                  </div>
-                </div>
+
+                <ol className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-slate-50/70">
+                  {partySeats.partyMembers.map((member, index) => (
+                    <li
+                      key={`${member.name}-${index}`}
+                      className="px-3 py-2 flex items-center justify-between gap-3 text-sm"
+                    >
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className="text-xs font-mono text-slate-400 tabular-nums shrink-0">
+                          {index + 1}.
+                        </span>
+                        <span
+                          className={`break-words ${
+                            member.isPrimary
+                              ? 'font-semibold text-slate-900'
+                              : 'font-medium text-slate-800'
+                          }`}
+                        >
+                          {member.name}
+                        </span>
+                        {member.isPrimary && (
+                          <span className="text-xs text-slate-400 shrink-0">
+                            · Utama
+                          </span>
+                        )}
+                      </div>
+                      {member.assignedSeat && (
+                        <span className="font-mono text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded px-2 py-0.5 tabular-nums shrink-0">
+                          {member.assignedSeat}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+
+                {partySeats.companions.length === 0 && liveGuest.paxCount > 1 && (
+                  <p className="text-xs text-slate-500">
+                    Tercatat {liveGuest.paxCount} peserta, belum ada nama pengikut yang diisi.
+                  </p>
+                )}
               </div>
 
               {liveGuest.checkedIn && liveGuest.checkedInAtText && (

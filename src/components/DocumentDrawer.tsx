@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Copy, Check, Loader2, UserCheck, X } from 'lucide-react';
 import { NormalizedGuestRow, SchemaFieldInfo } from '../types/guest';
 import { getRegistrationCodeMeta } from '../lib/registration-code';
+import { extractGuestPartyAndSeats } from '../lib/guest-details';
 
 interface DocumentDrawerProps {
   guest: NormalizedGuestRow | null;
@@ -26,6 +27,7 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
 
   const rawJson = JSON.stringify(guest.raw, null, 2);
   const codeMeta = getRegistrationCodeMeta(guest.id, guest.raw);
+  const partySeats = extractGuestPartyAndSeats(guest);
 
   const handleCopyJson = async () => {
     try {
@@ -63,11 +65,11 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
       <aside className="relative z-10 w-full max-w-lg bg-white h-full border-l border-slate-200 flex flex-col">
         <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold text-slate-900 truncate">
+            <h2 className="text-lg font-semibold text-slate-900 truncate">
               {guest.displayName}
             </h2>
             <div className="text-xs text-slate-500 font-mono truncate mt-0.5">
-              {collectionPath}/{guest.id}
+              Kode {codeMeta.digits6} · {collectionPath}/{guest.id}
             </div>
           </div>
           <button
@@ -127,11 +129,96 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
             )}
           </div>
 
+          {/* Seat Assignment Summary (Registration Desk Priority) */}
+          <div className="space-y-2.5 pb-5 border-b border-slate-200">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-700">
+                Informasi Kursi
+              </h3>
+              <span className="text-xs font-mono text-slate-500 tabular-nums">
+                {partySeats.seats.length > 0
+                  ? `${partySeats.seats.length} kursi · ${guest.paxCount} pax`
+                  : `${guest.paxCount} pax`}
+              </span>
+            </div>
+
+            {partySeats.seats.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {partySeats.seats.map((seat, idx) => (
+                  <div
+                    key={`${seat}-${idx}`}
+                    className="px-3 py-1.5 bg-slate-100 border border-slate-200 rounded-md text-base font-mono font-bold text-slate-900 tabular-nums"
+                  >
+                    {seat}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-sm text-slate-500">
+                Nomor kursi belum ditentukan
+              </div>
+            )}
+          </div>
+
+          {/* Primary Guest & Companion / Follower List */}
+          <div className="space-y-2.5 pb-5 border-b border-slate-200">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-700">
+                Tamu Utama &amp; Pengikut / Yang Bersama
+              </h3>
+              <span className="text-xs font-mono text-slate-500 tabular-nums">
+                {partySeats.companions.length > 0
+                  ? `1 utama + ${partySeats.companions.length} pengikut`
+                  : '1 tamu utama'}
+              </span>
+            </div>
+
+            <ol className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
+              {partySeats.partyMembers.map((member, index) => (
+                <li
+                  key={`${member.name}-${index}`}
+                  className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm"
+                >
+                  <div className="flex items-baseline gap-2.5 min-w-0">
+                    <span className="text-xs font-mono text-slate-400 tabular-nums shrink-0">
+                      {index + 1}.
+                    </span>
+                    <span
+                      className={`break-words ${
+                        member.isPrimary
+                          ? 'font-semibold text-slate-900'
+                          : 'font-medium text-slate-800'
+                      }`}
+                    >
+                      {member.name}
+                    </span>
+                    {member.isPrimary && (
+                      <span className="text-xs text-slate-400 shrink-0">
+                        · Utama
+                      </span>
+                    )}
+                  </div>
+                  {member.assignedSeat && (
+                    <span className="font-mono text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-200 rounded px-2 py-0.5 tabular-nums shrink-0">
+                      {member.assignedSeat}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+
+            {partySeats.companions.length === 0 && guest.paxCount > 1 && (
+              <p className="text-xs text-slate-500">
+                Terdaftar {guest.paxCount} peserta, belum ada daftar nama pengikut terpisah.
+              </p>
+            )}
+          </div>
+
           {/* Normalized Summary & Registration Code */}
           <div className="grid grid-cols-3 gap-4 pb-5 border-b border-slate-200 text-sm">
             <div>
               <div className="text-xs text-slate-500">Kode 6 Digit</div>
-              <div className="font-mono font-semibold text-slate-900 mt-0.5">
+              <div className="font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
                 {codeMeta.digits6}
               </div>
             </div>
@@ -162,8 +249,11 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
                     key={field.key}
                     className="px-3.5 py-2.5 grid grid-cols-5 gap-3 text-xs"
                   >
-                    <dt className="col-span-2 text-slate-500 font-mono truncate">
-                      {field.key}
+                    <dt
+                      className="col-span-2 text-slate-500 truncate"
+                      title={field.key}
+                    >
+                      {field.label}
                     </dt>
                     <dd className="col-span-3 text-slate-900 break-words">
                       {value || <span className="text-slate-400">—</span>}
