@@ -131,3 +131,70 @@ export function extractGuestPartyAndSeats(
     hasSeatMismatch,
   };
 }
+
+export function buildSeatId(
+  side: 'kiri' | 'kanan',
+  row: number,
+  col: number
+): string {
+  const sidePrefix = side === 'kiri' ? 'KIRI' : 'KANAN';
+  return `${sidePrefix}-${String(row).padStart(2, '0')}-${String(col).padStart(2, '0')}`;
+}
+
+export function buildSeatLabel(
+  side: 'kiri' | 'kanan',
+  row: number,
+  col: number
+): string {
+  return `Sayap ${side === 'kiri' ? 'Kiri' : 'Kanan'} · Baris ${row} · No. ${col}`;
+}
+
+export function parseSeatId(seatId: string): {
+  side: 'kiri' | 'kanan';
+  row: number;
+  col: number;
+  tier: 'vip' | 'reguler';
+} | null {
+  const match = seatId
+    .trim()
+    .toUpperCase()
+    .match(/^(KIRI|KANAN)-(\d{1,2})-(\d{1,2})$/);
+  if (!match) return null;
+  const side = match[1] === 'KIRI' ? 'kiri' : 'kanan';
+  const row = Number.parseInt(match[2], 10);
+  const col = Number.parseInt(match[3], 10);
+  if (!Number.isFinite(row) || !Number.isFinite(col) || row < 1 || col < 1) {
+    return null;
+  }
+  return {
+    side,
+    row,
+    col,
+    tier: row <= 2 ? 'vip' : 'reguler',
+  };
+}
+
+export function parseSeatLabelToId(label: string): string | null {
+  const match = label
+    .trim()
+    .match(/Sayap\s+(Kiri|Kanan).*?Baris\s+(\d+).*?No\.?\s*(\d+)/i);
+  if (!match) return null;
+  const side = match[1].toLowerCase() === 'kiri' ? 'kiri' : 'kanan';
+  const row = Number.parseInt(match[2], 10);
+  const col = Number.parseInt(match[3], 10);
+  if (!Number.isFinite(row) || !Number.isFinite(col)) return null;
+  return buildSeatId(side, row, col);
+}
+
+export function extractGuestSeatIds(row: NormalizedGuestRow): string[] {
+  const rawIds = pickRawValue(row, ['kursiIds', 'kursi_ids', 'seatIds']);
+  const explicitIds = splitToCleanList(rawIds).map((id) => id.trim());
+  if (explicitIds.length > 0) {
+    return explicitIds;
+  }
+  const details = extractGuestPartyAndSeats(row);
+  return details.seats
+    .map((label) => parseSeatLabelToId(label) || label)
+    .filter(Boolean);
+}
+

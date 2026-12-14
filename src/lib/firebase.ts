@@ -13,12 +13,16 @@ import {
   DocumentData,
   Firestore,
   getDocFromServer,
+  getDocs,
   getDocsFromServer,
   getFirestore,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   updateDoc,
+  where,
+  writeBatch,
 } from 'firebase/firestore';
 import oauthFirebaseConfig from '../../firebase-applet-config.json';
 import guestFirebaseConfig from '../config/guest-firebase-config.json';
@@ -26,8 +30,11 @@ import {
   DatabaseDiagnostic,
   DiscoveredCollection,
   FirestoreErrorInfo,
+  NormalizedGuestRow,
   OperationType,
+  SeatRecord,
 } from '../types/guest';
+import { extractGuestSeatIds, parseSeatId } from './guest-details';
 
 // 1. Primary Firebase App for Google Workspace OAuth (Google Sheets Export)
 const oauthApp: FirebaseApp = getApps().length
@@ -339,3 +346,177 @@ export async function markGuestCheckIn(
     throw wrapped;
   }
 }
+
+export function subscribeSeats(
+  databaseId: string,
+  onSeats: (seats: SeatRecord[]) => void,
+  onError?: (info: FirestoreErrorInfo) => void
+): () => void {
+  try {
+    const db = getTargetFirestore(databaseId);
+    const seatsRef = collection(db, 'seats');
+    return onSnapshot(
+      seatsRef,
+      (snap) => {
+        const list: SeatRecord[] = [];
+        for (const d of snap.docs) {
+          const data = d.data() as Record<string, unknown>;
+          const parsed = parseSeatId(d.id);
+          const side =
+            data.side === 'kiri' || data.side === 'kanan'
+              ? data.side
+              : parsed?.side ?? 'kiri';
+          const row =
+            typeof data.row === 'number' ? data.row : parsed?.row ?? 0;
+          const col =
+            typeof data.col === 'number' ? data.col : parsed?.col ?? 0;
+          const tier =
+            data.tier === 'vip' || data.tier === 'reguler'
+              ? data.tier
+              : row <= 2
+              ? 'vip'
+              : 'reguler';
+          const uid = typeof data.uid === 'string' ? data.uid : '';
+          list.push({ id: d.id, side, row, col, tier, uid });
+        }
+        onSeats(list);
+      },
+      (err) => {
+        const info = handleFirestoreError(err, OperationType.LIST, 'seats');
+        onError?.(info);
+      }
+    );
+  } catch (err) {
+    const info = handleFirestoreError(err, OperationType.LIST, 'seats');
+    onError?.(info);
+    return () => {};
+  }
+}
+
+export async function updateGuestSeats(
+  databaseId: string,
+  collectionPath: string,
+  guest: NormalizedGuestRow,
+  nextSeatIds: string[],
+  nextSeatLabels: string[]
+): Promise<void> {
+  const segments = collectionPath
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (segments.length === 0 || segments.length % 2 === 0) {
+    throw new Error(`Path koleksi "${collectionPath}" tidak valid untuk memperbarui kursi.`);
+  }
+
+  const fullPath = `${segments.join('/')}/${guest.id}`;
+  const guestUid =
+    typeof guest.raw.uid === 'string' && guest.raw.uid.trim()
+      ? guest.raw.uid.trim()
+      : guest.id;
+  const phoneHash =
+    typeof guest.raw.phoneHash === 'string' ? guest.raw.phoneHash : '';
+
+  try {
+    const db = getTargetFirestore(databaseId);
+    const batch = writeBatch(db);
+    const guestDocRef = doc(db, segments[0], ...segments.slice(1), guest.id);
+
+    batch.update(guestDocRef, {
+      kursiIds: nextSeatIds,
+      kursiLabels: nextSeatLabels,
+    });
+
+    // Keep the shared `seats` collection synchronized when working with rsvps
+    if (segments.length === 1 && segments[0] === 'rsvps') {
+      const prevIds = new Set(extractGuestSeatIds(guest));
+      const nextSet = new Set(nextSeatIds);
+
+      for (const oldId of prevIds) {
+        if (!nextSet.has(oldId) && parseSeatId(oldId)) {
+          batch.delete(doc(db, 'seats', oldId));
+        }
+      }
+
+      for (const newId of nextSeatIds) {
+        const parsed = parseSeatId(newId);
+        if (parsed && !prevIds.has(newId)) {
+          batch.set(doc(db, 'seats', newId), {
+            uid: guestUid,
+            side: parsed.side,
+            row: parsed.row,
+            col: parsed.col,
+            tier: parsed.tier,
+            phoneHash,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+    }
+
+    await batch.commit();
+  } catch (error) {
+    const info = handleFirestoreError(error, OperationType.UPDATE, fullPath);
+    const wrapped = new Error(info.error);
+    (wrapped as Error & { firestoreInfo?: FirestoreErrorInfo }).firestoreInfo = info;
+    throw wrapped;
+  }
+}
+
+export async function deleteGuestAndReleaseSeats(
+  databaseId: string,
+  collectionPath: string,
+  guest: NormalizedGuestRow
+): Promise<void> {
+  const segments = collectionPath
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (segments.length === 0 || segments.length % 2 === 0) {
+    throw new Error(`Path koleksi "${collectionPath}" tidak valid untuk menghapus data.`);
+  }
+
+  const fullPath = `${segments.join('/')}/${guest.id}`;
+  const guestUid =
+    typeof guest.raw.uid === 'string' && guest.raw.uid.trim()
+      ? guest.raw.uid.trim()
+      : guest.id;
+
+  try {
+    const db = getTargetFirestore(databaseId);
+    const batch = writeBatch(db);
+
+    const guestDocRef = doc(db, segments[0], ...segments.slice(1), guest.id);
+    batch.delete(guestDocRef);
+
+    if (segments.length === 1 && segments[0] === 'rsvps') {
+      const seatIdsToDelete = new Set<string>(
+        extractGuestSeatIds(guest).filter((id) => Boolean(parseSeatId(id)))
+      );
+
+      try {
+        const ownedSeatsSnap = await getDocs(
+          query(collection(db, 'seats'), where('uid', '==', guestUid))
+        );
+        for (const d of ownedSeatsSnap.docs) {
+          seatIdsToDelete.add(d.id);
+        }
+      } catch {
+        // Fallback to kursiIds if querying seats is restricted
+      }
+
+      for (const seatId of seatIdsToDelete) {
+        batch.delete(doc(db, 'seats', seatId));
+      }
+    }
+
+    await batch.commit();
+  } catch (error) {
+    const info = handleFirestoreError(error, OperationType.DELETE, fullPath);
+    const wrapped = new Error(info.error);
+    (wrapped as Error & { firestoreInfo?: FirestoreErrorInfo }).firestoreInfo = info;
+    throw wrapped;
+  }
+}
+

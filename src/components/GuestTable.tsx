@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Armchair,
   Check,
   Copy,
   Database,
@@ -15,6 +16,7 @@ import {
   Search,
   Square,
   CheckSquare,
+  Trash2,
 } from 'lucide-react';
 import {
   DatabaseDiagnostic,
@@ -45,6 +47,8 @@ interface GuestTableProps {
   onSort: (key: string) => void;
   onSelectGuest: (guest: NormalizedGuestRow) => void;
   onToggleCheckIn: (guest: NormalizedGuestRow, nextCheckedIn: boolean) => Promise<void>;
+  onEditSeats: (guest: NormalizedGuestRow) => void;
+  onDeleteGuest: (guest: NormalizedGuestRow) => void;
   onRetry: () => void;
   onResetFilters: () => void;
   onOpenSidebar: () => void;
@@ -68,6 +72,8 @@ export const GuestTable: React.FC<GuestTableProps> = ({
   onSort,
   onSelectGuest,
   onToggleCheckIn,
+  onEditSeats,
+  onDeleteGuest,
   onRetry,
   onResetFilters,
   onOpenSidebar,
@@ -627,6 +633,9 @@ service cloud.firestore {
                     {renderSortIcon('__seats__')}
                   </button>
                 </th>
+                <th className="py-2.5 px-3.5 whitespace-nowrap">
+                  <span>Aksi</span>
+                </th>
                 <th className="py-2.5 px-3.5 whitespace-nowrap text-right">
                   <button
                     type="button"
@@ -729,8 +738,13 @@ service cloud.firestore {
                         <span>{row.checkedIn ? 'Hadir' : 'Belum'}</span>
                       </button>
                     </td>
-                    <td className="py-3 px-3.5 font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
-                      {codeMeta.digits6}
+                    <td className="py-3 px-3.5 font-mono tabular-nums whitespace-nowrap">
+                      <div className="text-xs font-semibold text-slate-900">
+                        {codeMeta.digits6}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {codeMeta.prefix6}
+                      </div>
                     </td>
                     <td className="py-3 px-3.5 min-w-[230px] max-w-[340px]">
                       <div className="font-semibold text-slate-900 text-sm leading-snug">
@@ -776,6 +790,34 @@ service cloud.firestore {
                       ) : (
                         <span className="text-xs text-slate-400">—</span>
                       )}
+                    </td>
+                    <td className="py-3 px-3.5 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditSeats(row);
+                          }}
+                          title="Edit nomor kursi tamu ini"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Armchair className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                          <span>Edit Kursi</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteGuest(row);
+                          }}
+                          title="Hapus tamu dan lepaskan kursi"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 hover:text-red-800 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Hapus</span>
+                        </button>
+                      </div>
                     </td>
                     <td className="py-3 px-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                       {row.paxCount}

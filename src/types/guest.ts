@@ -93,3 +93,13 @@ export interface DiscoveredCollection {
   path: string;
   hasDocuments: boolean;
 }
+
+export interface SeatRecord {
+  id: string;
+  side: 'kiri' | 'kanan';
+  row: number;
+  col: number;
+  tier: 'vip' | 'reguler';
+  uid: string;
+}
+

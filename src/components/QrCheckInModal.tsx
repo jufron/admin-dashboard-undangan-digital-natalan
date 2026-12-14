@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Keyboard,
   Loader2,
   QrCode,
   RotateCcw,
@@ -18,6 +19,7 @@ import { NormalizedGuestRow } from '../types/guest';
 import {
   findGuestByRegistrationCode,
   getRegistrationCodeMeta,
+  searchGuestsByCodeOrName,
 } from '../lib/registration-code';
 import { extractGuestPartyAndSeats } from '../lib/guest-details';
 import { TARGET_PROJECT_ID } from '../lib/firebase';
@@ -28,6 +30,7 @@ interface QrCheckInModalProps {
   rows: NormalizedGuestRow[];
   databaseId: string;
   collectionPath: string;
+  initialMode?: 'camera' | 'code';
   onSearchApplied: (queryText: string) => void;
   onToggleCheckIn: (guest: NormalizedGuestRow, nextCheckedIn: boolean) => Promise<void>;
 }
@@ -40,12 +43,14 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
   rows,
   databaseId,
   collectionPath,
+  initialMode = 'camera',
   onSearchApplied,
   onToggleCheckIn,
 }) => {
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const isScanningRef = useRef(false);
 
+  const [mode, setMode] = useState<'camera' | 'code'>(initialMode);
   const [cameras, setCameras] = useState<{ id: string; label: string }[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -67,6 +72,13 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
     [rows, matchedGuestId]
   );
 
+  const liveSuggestions = useMemo(() => {
+    if (liveGuest) return [];
+    const queryForSuggestions = manualCode.trim() || notFoundCode || '';
+    if (!queryForSuggestions && mode !== 'code') return [];
+    return searchGuestsByCodeOrName(rows, queryForSuggestions, 10);
+  }, [rows, manualCode, notFoundCode, mode, liveGuest]);
+
   const stopCamera = useCallback(async () => {
     const instance = scannerRef.current;
     if (!instance) return;
@@ -80,6 +92,20 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
       isScanningRef.current = false;
     }
   }, []);
+
+  const selectGuestDirectly = useCallback(
+    (guest: NormalizedGuestRow, sourceLabel: string) => {
+      setWriteError(null);
+      setScanningActive(false);
+      void stopCamera();
+      setMatchedGuestId(guest.id);
+      setMatchedBy(sourceLabel);
+      setNotFoundCode(null);
+      const codeMeta = getRegistrationCodeMeta(guest.id, guest.raw);
+      onSearchApplied(codeMeta.digits6);
+    },
+    [onSearchApplied, stopCamera]
+  );
 
   const handleDecodedCode = useCallback(
     (decodedText: string) => {
@@ -105,13 +131,11 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
         setMatchedGuestId(null);
         setMatchedBy(null);
         setNotFoundCode(cleaned);
-        onSearchApplied(normalizedQuery);
       }
     },
     [rows, onSearchApplied, stopCamera]
   );
 
-  // Store latest callback in ref so camera listener doesn't restart unnecessarily
   const handleDecodedRef = useRef(handleDecodedCode);
   useEffect(() => {
     handleDecodedRef.current = handleDecodedCode;
@@ -129,12 +153,18 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
       setCameraError(null);
       setManualCode('');
       setScanningActive(true);
+    } else {
+      setMode(initialMode);
+      setScanningActive(initialMode === 'camera');
     }
-  }, [open, stopCamera]);
+  }, [open, initialMode, stopCamera]);
 
-  // Start camera when modal is open & scanningActive is true
+  // Start camera only when modal is open, mode === 'camera', and scanningActive is true
   useEffect(() => {
-    if (!open || !scanningActive) return;
+    if (!open || mode !== 'camera' || !scanningActive) {
+      void stopCamera();
+      return;
+    }
 
     let cancelled = false;
 
@@ -150,7 +180,7 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
 
         if (list.length === 0) {
           setCameraError(
-            'Tidak ada kamera yang terdeteksi pada perangkat ini. Anda masih bisa memasukkan kode registrasi di bawah.'
+            'Tidak ada kamera yang terdeteksi. Gunakan tab "Pakai Kode Tabel" atau ketik kode di bawah.'
           );
           setCameraStarting(false);
           return;
@@ -202,11 +232,11 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
           msg.toLowerCase().includes('notallowed')
         ) {
           setCameraError(
-            'Izin kamera ditolak oleh browser. Aktifkan izin kamera pada situs ini atau gunakan kolom pencarian kode di bawah.'
+            'Izin kamera ditolak browser. Gunakan tab "Pakai Kode Tabel" atau ketik kode dari tabel di bawah.'
           );
         } else {
           setCameraError(
-            `Kamera tidak dapat dijalankan (${msg}). Gunakan kolom pencarian kode registrasi di bawah.`
+            `Kamera tidak dapat dijalankan (${msg}). Gunakan tab "Pakai Kode Tabel" di atas.`
           );
         }
       } finally {
@@ -222,7 +252,7 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
       cancelled = true;
       void stopCamera();
     };
-  }, [open, scanningActive, selectedCameraId, stopCamera]);
+  }, [open, mode, scanningActive, selectedCameraId, stopCamera]);
 
   if (!open) return null;
 
@@ -239,7 +269,17 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
     setNotFoundCode(null);
     setWriteError(null);
     setManualCode('');
-    setScanningActive(true);
+    setScanningActive(mode === 'camera');
+  };
+
+  const handleSwitchMode = (nextMode: 'camera' | 'code') => {
+    setMode(nextMode);
+    setMatchedGuestId(null);
+    setMatchedBy(null);
+    setNotFoundCode(null);
+    setScannedRaw(null);
+    setWriteError(null);
+    setScanningActive(nextMode === 'camera');
   };
 
   const handleCheckInClick = async (nextCheckedIn: boolean) => {
@@ -308,10 +348,10 @@ service cloud.firestore {
             <QrCode className="w-5 h-5 text-slate-900 shrink-0" />
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Scan QR &amp; Check-In Tamu
+                Check-In Tamu &amp; Scan QR
               </h2>
               <p className="text-xs text-slate-500">
-                Arahkan kamera ke QR kode registrasi tamu
+                Pindai QR atau ketik kode dari tabel untuk verifikasi hadir
               </p>
             </div>
           </div>
@@ -325,9 +365,39 @@ service cloud.firestore {
           </button>
         </div>
 
+        {/* Mode Switcher */}
+        <div className="px-5 pt-3.5 shrink-0">
+          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('code')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                mode === 'code'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Keyboard className="w-3.5 h-3.5 shrink-0" />
+              <span>Pakai Kode Tabel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('camera')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                mode === 'camera'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span>Scan Kamera QR</span>
+            </button>
+          </div>
+        </div>
+
         <div className="p-5 overflow-y-auto space-y-4">
           {/* Camera Viewfinder */}
-          {scanningActive && (
+          {mode === 'camera' && scanningActive && (
             <div className="space-y-3">
               {cameras.length > 1 && (
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -349,7 +419,7 @@ service cloud.firestore {
                 </div>
               )}
 
-              <div className="relative bg-slate-950 rounded-xl overflow-hidden border border-slate-200 min-h-[260px] flex items-center justify-center">
+              <div className="relative bg-slate-950 rounded-xl overflow-hidden border border-slate-200 min-h-[240px] flex items-center justify-center">
                 <div id={READER_ELEMENT_ID} className="w-full" />
                 {cameraStarting && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/80 text-white text-xs">
@@ -367,31 +437,135 @@ service cloud.firestore {
             </div>
           )}
 
-          {/* Fallback / Quick Manual Code Search */}
-          <form onSubmit={handleManualLookup} className="space-y-1.5">
-            <label className="block text-xs font-medium text-slate-600">
-              Cari manual dengan kode registrasi (6 digit / UID):
-            </label>
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={manualCode}
-                  onChange={(e) => setManualCode(e.target.value)}
-                  placeholder="Masukkan kode 6 digit atau UID..."
-                  className="w-full pl-8 pr-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
-                />
+          {/* Code / Name Lookup Bar */}
+          {!liveGuest && (
+            <form onSubmit={handleManualLookup} className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-600">
+                Masukkan kode dari tabel (6 digit / kode UID / nama tamu):
+              </label>
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={manualCode}
+                    onChange={(e) => {
+                      setManualCode(e.target.value);
+                      if (notFoundCode) setNotFoundCode(null);
+                    }}
+                    placeholder="Contoh: 563222, PBXC5D, atau nama tamu..."
+                    autoFocus={mode === 'code'}
+                    className="w-full pl-8 pr-8 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
+                  />
+                  {manualCode && (
+                    <button
+                      type="button"
+                      onClick={() => setManualCode('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      aria-label="Hapus kode"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  disabled={!manualCode.trim()}
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                >
+                  Cari
+                </button>
               </div>
-              <button
-                type="submit"
-                disabled={!manualCode.trim()}
-                className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-              >
-                Cari
-              </button>
+            </form>
+          )}
+
+          {/* Not Found Notice (non-blocking, with scanned payload + quick fallback) */}
+          {notFoundCode && !liveGuest && (
+            <div className="border border-amber-200 rounded-xl p-3.5 space-y-2.5 bg-amber-50/70">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1 min-w-0">
+                  <div className="text-xs font-semibold text-amber-950">
+                    Kode QR belum cocok otomatis
+                  </div>
+                  <div className="text-xs text-amber-900">
+                    Hasil scan: <span className="font-mono break-all">{scannedRaw}</span>
+                  </div>
+                </div>
+                {mode === 'camera' && (
+                  <button
+                    type="button"
+                    onClick={handleResumeScan}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md hover:bg-slate-50 shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Scan Ulang</span>
+                  </button>
+                )}
+              </div>
+              <p className="text-xs text-amber-900">
+                Silakan ketik kode 6 digit dari tabel atau pilih tamu langsung dari daftar di bawah:
+              </p>
             </div>
-          </form>
+          )}
+
+          {/* Live Quick Match List (from table codes or search) */}
+          {!liveGuest && liveSuggestions.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-slate-500 flex items-center justify-between">
+                <span>
+                  {manualCode.trim()
+                    ? `Kecocokan di tabel (${liveSuggestions.length})`
+                    : `Daftar kode di tabel (${rows.length} tamu)`}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Klik tamu untuk verifikasi
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden max-h-[260px] overflow-y-auto bg-white">
+                {liveSuggestions.map((item) => {
+                  const meta = getRegistrationCodeMeta(item.id, item.raw);
+                  const ps = extractGuestPartyAndSeats(item);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectGuestDirectly(item, 'Kode Tabel')}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-mono text-xs font-bold text-slate-900 tabular-nums shrink-0">
+                            {meta.digits6}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                            {meta.prefix6}
+                          </span>
+                          <span className="text-sm font-semibold text-slate-900 truncate">
+                            {item.displayName}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 truncate">
+                          {ps.seats.length > 0
+                            ? `Kursi: ${ps.seats.join(', ')}`
+                            : `${item.paxCount} pax`}
+                          {ps.companions.length > 0
+                            ? ` · Bersama: ${ps.companions.join(', ')}`
+                            : ''}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-xs font-semibold shrink-0 pt-0.5 ${
+                          item.checkedIn ? 'text-emerald-700' : 'text-amber-600'
+                        }`}
+                      >
+                        {item.checkedIn ? 'Hadir' : 'Belum'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Found Guest Verification Card */}
           {liveGuest && guestCodeMeta && partySeats && (
@@ -402,6 +576,9 @@ service cloud.firestore {
                     Cocok via {matchedBy} · Kode{' '}
                     <span className="font-mono font-semibold text-slate-800 tabular-nums">
                       {guestCodeMeta.digits6}
+                    </span>{' '}
+                    <span className="font-mono text-slate-400">
+                      ({guestCodeMeta.prefix6})
                     </span>
                   </div>
                   <h3 className="text-xl font-bold text-slate-900 leading-snug mt-0.5 break-words">
@@ -631,34 +808,9 @@ service cloud.firestore {
                   className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-900 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Scan Lagi</span>
+                  <span>{mode === 'camera' ? 'Scan Lagi' : 'Cari Lain'}</span>
                 </button>
               </div>
-            </div>
-          )}
-
-          {/* Not Found Result */}
-          {notFoundCode && !liveGuest && (
-            <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50">
-              <div className="space-y-1">
-                <div className="text-sm font-semibold text-slate-900">
-                  Data Tamu Tidak Ditemukan
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Tidak ada tamu di koleksi <span className="font-mono">{collectionPath}</span> yang cocok dengan hasil scan:
-                </p>
-                <div className="px-2.5 py-1.5 bg-white border border-slate-200 rounded text-xs font-mono text-slate-800 break-all">
-                  {scannedRaw}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleResumeScan}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Scan Ulang</span>
-              </button>
             </div>
           )}
         </div>

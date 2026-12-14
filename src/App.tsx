@@ -4,6 +4,7 @@ import { onSnapshot } from 'firebase/firestore';
 import {
   Download,
   FileSpreadsheet,
+  Keyboard,
   Menu,
   QrCode,
   RefreshCw,
@@ -13,6 +14,7 @@ import {
 import {
   buildCollectionRef,
   DEFAULT_DATABASE_ID,
+  deleteGuestAndReleaseSeats,
   getAccessToken,
   getTargetFirestore,
   googleSignIn,
@@ -21,7 +23,9 @@ import {
   logoutGoogle,
   markGuestCheckIn,
   scanCommonCollections,
+  subscribeSeats,
   TARGET_PROJECT_ID,
+  updateGuestSeats,
 } from './lib/firebase';
 import { getRegistrationCodeMeta } from './lib/registration-code';
 import { extractGuestPartyAndSeats } from './lib/guest-details';
@@ -38,6 +42,7 @@ import {
   NormalizedGuestRow,
   OperationType,
   RsvpCategory,
+  SeatRecord,
 } from './types/guest';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
@@ -46,6 +51,8 @@ import { GuestTable, SortDirection } from './components/GuestTable';
 import { DocumentDrawer } from './components/DocumentDrawer';
 import { GoogleSheetsModal } from './components/GoogleSheetsModal';
 import { QrCheckInModal } from './components/QrCheckInModal';
+import { EditSeatModal } from './components/EditSeatModal';
+import { DeleteGuestModal } from './components/DeleteGuestModal';
 
 const STORAGE_COLLECTION_KEY = 'guest_dashboard_collection_path_v2';
 const STORAGE_RECENT_KEY = 'guest_dashboard_recent_collections';
@@ -110,7 +117,11 @@ function DashboardApp() {
   // Panels & modals
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [selectedGuestId, setSelectedGuestId] = useState<string | null>(null);
+  const [editingSeatGuestId, setEditingSeatGuestId] = useState<string | null>(null);
+  const [deletingGuestId, setDeletingGuestId] = useState<string | null>(null);
+  const [occupiedSeats, setOccupiedSeats] = useState<SeatRecord[]>([]);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrInitialMode, setQrInitialMode] = useState<'camera' | 'code'>('camera');
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
@@ -186,6 +197,12 @@ function DashboardApp() {
     };
   }, [collectionPath, databaseId, reloadNonce]);
 
+  // Subscribe to shared seats collection so Edit Seat knows occupied seats in real time
+  useEffect(() => {
+    const unsubscribe = subscribeSeats(databaseId, setOccupiedSeats);
+    return () => unsubscribe();
+  }, [databaseId, reloadNonce]);
+
   // Analyze schema whenever documents arrive
   const schema = useMemo(() => analyzeSchema(rawDocs), [rawDocs]);
 
@@ -224,6 +241,22 @@ function DashboardApp() {
         ? normalizedRows.find((r) => r.id === selectedGuestId) ?? null
         : null,
     [normalizedRows, selectedGuestId]
+  );
+
+  const editingSeatGuest = useMemo(
+    () =>
+      editingSeatGuestId
+        ? normalizedRows.find((r) => r.id === editingSeatGuestId) ?? null
+        : null,
+    [normalizedRows, editingSeatGuestId]
+  );
+
+  const deletingGuest = useMemo(
+    () =>
+      deletingGuestId
+        ? normalizedRows.find((r) => r.id === deletingGuestId) ?? null
+        : null,
+    [normalizedRows, deletingGuestId]
   );
 
   const filteredAndSortedRows = useMemo(() => {
@@ -355,6 +388,38 @@ function DashboardApp() {
     setTimeout(() => setExportFeedback(null), 3500);
   };
 
+  const handleSaveSeats = async (
+    guest: NormalizedGuestRow,
+    nextSeatIds: string[],
+    nextSeatLabels: string[]
+  ) => {
+    await updateGuestSeats(
+      databaseId,
+      collectionPath,
+      guest,
+      nextSeatIds,
+      nextSeatLabels
+    );
+    setExportFeedback(
+      `Kursi untuk ${guest.displayName} diperbarui (${nextSeatLabels.length} kursi).`
+    );
+    setTimeout(() => setExportFeedback(null), 3500);
+  };
+
+  const handleConfirmDeleteGuest = async (guest: NormalizedGuestRow) => {
+    await deleteGuestAndReleaseSeats(databaseId, collectionPath, guest);
+    if (selectedGuestId === guest.id) {
+      setSelectedGuestId(null);
+    }
+    if (editingSeatGuestId === guest.id) {
+      setEditingSeatGuestId(null);
+    }
+    setExportFeedback(
+      `Data tamu ${guest.displayName} berhasil dihapus dan kursinya dilepaskan.`
+    );
+    setTimeout(() => setExportFeedback(null), 3500);
+  };
+
   const handleExportExcel = () => {
     if (filteredAndSortedRows.length === 0) return;
     const fileName = exportGuestsToExcel(
@@ -454,7 +519,10 @@ function DashboardApp() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setQrModalOpen(true)}
+              onClick={() => {
+                setQrInitialMode('camera');
+                setQrModalOpen(true);
+              }}
               disabled={normalizedRows.length === 0}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             >
@@ -505,25 +573,39 @@ function DashboardApp() {
 
           {/* Search & Segmented Check-In / RSVP Filter Toolbar */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="relative flex-1 max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama tamu, kode 6 digit, UID, atau kontak..."
-                className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                  aria-label="Hapus pencarian"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+            <div className="flex items-center gap-2 flex-1 max-w-xl">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari nama tamu, kode tabel, kode UID, atau kontak..."
+                  className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    aria-label="Hapus pencarian"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setQrInitialMode('code');
+                  setQrModalOpen(true);
+                }}
+                disabled={normalizedRows.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+                <span>Cek Kode</span>
+              </button>
             </div>
 
             <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
@@ -617,6 +699,8 @@ function DashboardApp() {
             onSort={handleSort}
             onSelectGuest={(guest) => setSelectedGuestId(guest.id)}
             onToggleCheckIn={handleToggleCheckIn}
+            onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
+            onDeleteGuest={(guest) => setDeletingGuestId(guest.id)}
             onRetry={() => setReloadNonce((n) => n + 1)}
             onResetFilters={() => {
               setSearchQuery('');
@@ -636,6 +720,30 @@ function DashboardApp() {
         fields={schema.fields}
         onClose={() => setSelectedGuestId(null)}
         onToggleCheckIn={handleToggleCheckIn}
+        onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
+        onDeleteGuest={(guest) => setDeletingGuestId(guest.id)}
+      />
+
+      {/* Edit Seat Modal */}
+      <EditSeatModal
+        open={Boolean(editingSeatGuest)}
+        guest={editingSeatGuest}
+        allRows={normalizedRows}
+        occupiedSeats={occupiedSeats}
+        databaseId={databaseId}
+        collectionPath={collectionPath}
+        onClose={() => setEditingSeatGuestId(null)}
+        onSaveSeats={handleSaveSeats}
+      />
+
+      {/* Delete Guest Confirmation Modal */}
+      <DeleteGuestModal
+        open={Boolean(deletingGuest)}
+        guest={deletingGuest}
+        databaseId={databaseId}
+        collectionPath={collectionPath}
+        onClose={() => setDeletingGuestId(null)}
+        onConfirmDelete={handleConfirmDeleteGuest}
       />
 
       {/* Camera QR Check-In Modal */}
@@ -645,6 +753,7 @@ function DashboardApp() {
         rows={normalizedRows}
         databaseId={databaseId}
         collectionPath={collectionPath}
+        initialMode={qrInitialMode}
         onSearchApplied={(q) => {
           setRsvpFilter('all');
           setSearchQuery(q);

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Copy, Check, Loader2, UserCheck, X } from 'lucide-react';
+import { Armchair, Copy, Check, Loader2, Trash2, UserCheck, X } from 'lucide-react';
 import { NormalizedGuestRow, SchemaFieldInfo } from '../types/guest';
 import { getRegistrationCodeMeta } from '../lib/registration-code';
 import { extractGuestPartyAndSeats } from '../lib/guest-details';
@@ -10,6 +10,8 @@ interface DocumentDrawerProps {
   fields: SchemaFieldInfo[];
   onClose: () => void;
   onToggleCheckIn: (guest: NormalizedGuestRow, nextCheckedIn: boolean) => Promise<void>;
+  onEditSeats: (guest: NormalizedGuestRow) => void;
+  onDeleteGuest: (guest: NormalizedGuestRow) => void;
 }
 
 export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
@@ -18,6 +20,8 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
   fields,
   onClose,
   onToggleCheckIn,
+  onEditSeats,
+  onDeleteGuest,
 }) => {
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -131,15 +135,25 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
 
           {/* Seat Assignment Summary (Registration Desk Priority) */}
           <div className="space-y-2.5 pb-5 border-b border-slate-200">
-            <div className="flex items-baseline justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-700">
-                Informasi Kursi
-              </h3>
-              <span className="text-xs font-mono text-slate-500 tabular-nums">
-                {partySeats.seats.length > 0
-                  ? `${partySeats.seats.length} kursi · ${guest.paxCount} pax`
-                  : `${guest.paxCount} pax`}
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2">
+                <h3 className="text-xs font-semibold text-slate-700">
+                  Informasi Kursi
+                </h3>
+                <span className="text-xs font-mono text-slate-500 tabular-nums">
+                  {partySeats.seats.length > 0
+                    ? `${partySeats.seats.length} kursi · ${guest.paxCount} pax`
+                    : `${guest.paxCount} pax`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onEditSeats(guest)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Armchair className="w-3.5 h-3.5 text-slate-600" />
+                <span>Edit Kursi</span>
+              </button>
             </div>
 
             {partySeats.seats.length > 0 ? (
@@ -291,6 +305,21 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
             <pre className="p-3.5 bg-slate-900 text-slate-100 rounded-lg text-xs font-mono overflow-x-auto leading-relaxed">
               {rawJson}
             </pre>
+          </div>
+
+          {/* Delete Guest Action */}
+          <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
+            <span className="text-xs text-slate-500">
+              Hapus tamu &amp; lepaskan kursinya dari database
+            </span>
+            <button
+              type="button"
+              onClick={() => onDeleteGuest(guest)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 hover:text-red-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Hapus Tamu</span>
+            </button>
           </div>
         </div>
       </aside>
