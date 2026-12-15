@@ -39,6 +39,7 @@ import {
   parseSeatId,
   parseSeatLabelToId,
 } from './guest-details';
+import { formatVenueSlotLabel, resolveVenueSeat } from './seat-layout';
 
 // 1. Primary Firebase App for Google Workspace OAuth (Google Sheets Export)
 const oauthApp: FirebaseApp = getApps().length
@@ -366,22 +367,56 @@ export function subscribeSeats(
         for (const d of snap.docs) {
           const data = d.data() as Record<string, unknown>;
           const parsed = parseSeatId(d.id);
+          const rawBlock = data.block ?? data.blok;
+          let block: 1 | 2 | 3 | 4 | undefined;
+          if (rawBlock === 1 || rawBlock === '1' || rawBlock === 'Blok 1') block = 1;
+          else if (rawBlock === 2 || rawBlock === '2' || rawBlock === 'Blok 2') block = 2;
+          else if (rawBlock === 3 || rawBlock === '3' || rawBlock === 'Blok 3') block = 3;
+          else if (rawBlock === 4 || rawBlock === '4' || rawBlock === 'Blok 4') block = 4;
+
           const side =
             data.side === 'kiri' || data.side === 'kanan'
               ? data.side
-              : parsed?.side ?? 'kiri';
+              : parsed?.side ?? (block === 3 || block === 4 ? 'kanan' : 'kiri');
           const row =
             typeof data.row === 'number' ? data.row : parsed?.row ?? 0;
           const col =
             typeof data.col === 'number' ? data.col : parsed?.col ?? 0;
           const tier =
-            data.tier === 'vip' || data.tier === 'reguler'
+            data.tier === 'vip' ||
+            data.tier === 'reguler' ||
+            data.tier === 'panitia'
               ? data.tier
               : row <= 2
               ? 'vip'
               : 'reguler';
           const uid = typeof data.uid === 'string' ? data.uid : '';
-          list.push({ id: d.id, side, row, col, tier, uid });
+          const phoneHash =
+            typeof data.phoneHash === 'string' ? data.phoneHash : undefined;
+          const guestName =
+            typeof data.namaLengkap === 'string'
+              ? data.namaLengkap
+              : typeof data.nama === 'string'
+              ? data.nama
+              : typeof data.name === 'string'
+              ? data.name
+              : undefined;
+          const label =
+            typeof data.label === 'string' ? data.label : undefined;
+
+          list.push({
+            id: d.id,
+            block,
+            side,
+            row,
+            col,
+            tier,
+            uid,
+            phoneHash,
+            guestName,
+            label,
+            raw: data,
+          });
         }
         onSeats(list);
       },
@@ -394,6 +429,29 @@ export function subscribeSeats(
     const info = handleFirestoreError(err, OperationType.LIST, 'seats');
     onError?.(info);
     return () => {};
+  }
+}
+
+export async function releaseSeatDocument(
+  databaseId: string,
+  seatDocId: string
+): Promise<void> {
+  const fullPath = `seats/${seatDocId}`;
+  try {
+    const db = getTargetFirestore(databaseId);
+    const seatRef = doc(db, 'seats', seatDocId);
+    await deleteDoc(seatRef);
+    const verifySnap = await getDocFromServer(seatRef);
+    if (verifySnap.exists()) {
+      throw new Error(
+        `Dokumen kursi "${fullPath}" masih ada di server Firestore. Pastikan Firestore Rules mengizinkan delete pada koleksi seats.`
+      );
+    }
+  } catch (error) {
+    const info = handleFirestoreError(error, OperationType.DELETE, fullPath);
+    const wrapped = new Error(info.error);
+    (wrapped as Error & { firestoreInfo?: FirestoreErrorInfo }).firestoreInfo = info;
+    throw wrapped;
   }
 }
 
@@ -437,20 +495,45 @@ export async function updateGuestSeats(
       const nextSet = new Set(nextSeatIds);
 
       for (const oldId of prevIds) {
-        if (!nextSet.has(oldId) && parseSeatId(oldId)) {
-          batch.delete(doc(db, 'seats', oldId));
+        if (!nextSet.has(oldId)) {
+          const parsedLegacy = parseSeatId(oldId);
+          const parsedVenue = resolveVenueSeat(oldId);
+          if (parsedLegacy || parsedVenue) {
+            batch.delete(doc(db, 'seats', oldId));
+          }
+          if (parsedVenue && parsedVenue.canonicalKey !== oldId) {
+            batch.delete(doc(db, 'seats', parsedVenue.canonicalKey));
+          }
         }
       }
 
       for (const newId of nextSeatIds) {
-        const parsed = parseSeatId(newId);
-        if (parsed && !prevIds.has(newId)) {
+        if (prevIds.has(newId)) continue;
+        const parsedVenue = resolveVenueSeat(newId);
+        const parsedLegacy = parseSeatId(newId);
+        if (parsedVenue && !parsedVenue.isLegacyMapped) {
+          batch.set(doc(db, 'seats', parsedVenue.canonicalKey), {
+            uid: guestUid,
+            block: parsedVenue.block,
+            side: parsedVenue.block <= 2 ? 'kiri' : 'kanan',
+            row: parsedVenue.row,
+            col: parsedVenue.col,
+            tier: parsedVenue.tier,
+            label: formatVenueSlotLabel(
+              parsedVenue.block,
+              parsedVenue.row,
+              parsedVenue.col
+            ),
+            phoneHash,
+            createdAt: serverTimestamp(),
+          });
+        } else if (parsedLegacy) {
           batch.set(doc(db, 'seats', newId), {
             uid: guestUid,
-            side: parsed.side,
-            row: parsed.row,
-            col: parsed.col,
-            tier: parsed.tier,
+            side: parsedLegacy.side,
+            row: parsedLegacy.row,
+            col: parsedLegacy.col,
+            tier: parsedLegacy.tier,
             phoneHash,
             createdAt: serverTimestamp(),
           });
@@ -521,9 +604,17 @@ export async function deleteGuestAndReleaseSeats(
   // 2. Release all bound seats in `seats` collection
   const seatIdsToDelete = new Set<string>();
   for (const rawId of extractGuestSeatIds(guest)) {
-    const normalized = parseSeatLabelToId(rawId);
-    if (normalized) {
-      seatIdsToDelete.add(normalized);
+    const cleanRaw = rawId.trim();
+    if (cleanRaw && !cleanRaw.includes('/')) {
+      seatIdsToDelete.add(cleanRaw);
+    }
+    const normalizedLegacy = parseSeatLabelToId(rawId);
+    if (normalizedLegacy) {
+      seatIdsToDelete.add(normalizedLegacy);
+    }
+    const normalizedVenue = resolveVenueSeat(rawId);
+    if (normalizedVenue) {
+      seatIdsToDelete.add(normalizedVenue.canonicalKey);
     }
   }
 

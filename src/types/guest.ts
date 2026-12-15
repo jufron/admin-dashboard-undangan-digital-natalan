@@ -96,10 +96,15 @@ export interface DiscoveredCollection {
 
 export interface SeatRecord {
   id: string;
+  block?: 1 | 2 | 3 | 4;
   side: 'kiri' | 'kanan';
   row: number;
   col: number;
-  tier: 'vip' | 'reguler';
+  tier: 'vip' | 'reguler' | 'panitia';
   uid: string;
+  phoneHash?: string;
+  guestName?: string;
+  label?: string;
+  raw?: Record<string, unknown>;
 }
 

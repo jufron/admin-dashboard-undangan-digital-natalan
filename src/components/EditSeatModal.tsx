@@ -11,11 +11,19 @@ import {
 } from 'lucide-react';
 import { NormalizedGuestRow, SeatRecord } from '../types/guest';
 import {
-  buildSeatId,
   buildSeatLabel,
   extractGuestSeatIds,
   parseSeatId,
 } from '../lib/guest-details';
+import {
+  buildVenueSlotKey,
+  formatVenueSlotLabel,
+  getBlockSeatTier,
+  getColsForBlockRow,
+  resolveVenueSeat,
+  VENUE_BLOCKS,
+  VenueBlockNumber,
+} from '../lib/seat-layout';
 import { TARGET_PROJECT_ID } from '../lib/firebase';
 
 interface EditSeatModalProps {
@@ -33,9 +41,6 @@ interface EditSeatModalProps {
   ) => Promise<void>;
 }
 
-const TOTAL_ROWS = 15;
-const SEATS_PER_ROW = 10;
-
 export const EditSeatModal: React.FC<EditSeatModalProps> = ({
   open,
   guest,
@@ -46,7 +51,7 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
   onClose,
   onSaveSeats,
 }) => {
-  const [activeSide, setActiveSide] = useState<'kiri' | 'kanan'>('kiri');
+  const [activeBlock, setActiveBlock] = useState<VenueBlockNumber>(1);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [customLabelsById, setCustomLabelsById] = useState<Record<string, string>>(
     {}
@@ -66,27 +71,43 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
   // Initialize selected seats when modal opens for a guest
   useEffect(() => {
     if (!open || !guest) return;
-    const ids = extractGuestSeatIds(guest);
+    const rawIds = extractGuestSeatIds(guest);
     const rawLabels = Array.isArray(guest.raw.kursiLabels)
       ? guest.raw.kursiLabels.map((x) => String(x))
       : [];
+
+    const normalizedIds: string[] = [];
     const customMap: Record<string, string> = {};
-    ids.forEach((id, idx) => {
-      if (!parseSeatId(id)) {
-        customMap[id] = rawLabels[idx] || id;
+
+    rawIds.forEach((id, idx) => {
+      const venue = resolveVenueSeat(id);
+      if (venue) {
+        if (!normalizedIds.includes(venue.canonicalKey)) {
+          normalizedIds.push(venue.canonicalKey);
+        }
+      } else {
+        if (!normalizedIds.includes(id)) {
+          normalizedIds.push(id);
+        }
+        const parsedLegacy = parseSeatId(id);
+        customMap[id] = parsedLegacy
+          ? buildSeatLabel(parsedLegacy.side, parsedLegacy.row, parsedLegacy.col)
+          : rawLabels[idx] || id;
       }
     });
 
-    setSelectedIds(ids);
+    setSelectedIds(normalizedIds);
     setCustomLabelsById(customMap);
     setCustomInput('');
     setErrorMsg(null);
 
-    const firstParsed = ids.map(parseSeatId).find(Boolean);
-    setActiveSide(firstParsed?.side ?? 'kiri');
+    const firstBlock = normalizedIds
+      .map((id) => resolveVenueSeat(id)?.block)
+      .find((b): b is VenueBlockNumber => Boolean(b));
+    setActiveBlock(firstBlock ?? 1);
   }, [open, guest]);
 
-  // Map seatId -> owner name for seats occupied by OTHER guests
+  // Map canonical seat key -> owner name for seats occupied by OTHER guests
   const occupiedByOtherMap = useMemo(() => {
     const map = new Map<string, string>();
     if (!guest) return map;
@@ -103,13 +124,22 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
 
     for (const s of occupiedSeats) {
       if (s.uid && s.uid !== guestUid && s.uid !== guest.id) {
-        map.set(s.id, ownerNameByUid.get(s.uid) || 'Tamu lain');
+        const ownerName = ownerNameByUid.get(s.uid) || s.guestName || 'Tamu lain';
+        const resolved = resolveVenueSeat(s.id, s);
+        if (resolved) {
+          map.set(resolved.canonicalKey, ownerName);
+        }
+        map.set(s.id, ownerName);
       }
     }
 
     for (const r of allRows) {
       if (r.id === guest.id) continue;
       for (const sId of extractGuestSeatIds(r)) {
+        const resolved = resolveVenueSeat(sId);
+        if (resolved && !map.has(resolved.canonicalKey)) {
+          map.set(resolved.canonicalKey, r.displayName);
+        }
         if (!map.has(sId)) {
           map.set(sId, r.displayName);
         }
@@ -125,21 +155,25 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
   );
 
   const labelForId = (id: string): string => {
-    const parsed = parseSeatId(id);
-    if (parsed) {
-      return buildSeatLabel(parsed.side, parsed.row, parsed.col);
+    const venue = resolveVenueSeat(id);
+    if (venue) {
+      return formatVenueSlotLabel(venue.block, venue.row, venue.col);
+    }
+    const legacy = parseSeatId(id);
+    if (legacy) {
+      return buildSeatLabel(legacy.side, legacy.row, legacy.col);
     }
     return customLabelsById[id] || id;
   };
 
-  const toggleGridSeat = (side: 'kiri' | 'kanan', row: number, col: number) => {
-    const seatId = buildSeatId(side, row, col);
-    if (occupiedByOtherMap.has(seatId)) return;
+  const toggleGridSeat = (block: VenueBlockNumber, row: number, col: number) => {
+    const seatKey = buildVenueSlotKey(block, row, col);
+    if (occupiedByOtherMap.has(seatKey)) return;
 
     setSelectedIds((prev) =>
-      prev.includes(seatId)
-        ? prev.filter((id) => id !== seatId)
-        : [...prev, seatId]
+      prev.includes(seatKey)
+        ? prev.filter((id) => id !== seatKey)
+        : [...prev, seatKey]
     );
   };
 
@@ -151,9 +185,13 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
     e.preventDefault();
     const val = customInput.trim();
     if (!val) return;
-    if (!selectedIds.includes(val)) {
-      setCustomLabelsById((prev) => ({ ...prev, [val]: val }));
-      setSelectedIds((prev) => [...prev, val]);
+    const resolved = resolveVenueSeat(val);
+    const idToAdd = resolved ? resolved.canonicalKey : val;
+    if (!selectedIds.includes(idToAdd)) {
+      if (!resolved) {
+        setCustomLabelsById((prev) => ({ ...prev, [idToAdd]: val }));
+      }
+      setSelectedIds((prev) => [...prev, idToAdd]);
     }
     setCustomInput('');
   };
@@ -177,12 +215,8 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
     }
   };
 
-  const kiriCount = selectedIds.filter(
-    (id) => parseSeatId(id)?.side === 'kiri'
-  ).length;
-  const kananCount = selectedIds.filter(
-    (id) => parseSeatId(id)?.side === 'kanan'
-  ).length;
+  const activeBlockConfig =
+    VENUE_BLOCKS.find((b) => b.block === activeBlock) ?? VENUE_BLOCKS[0];
 
   const isPermissionDenied =
     errorMsg?.toLowerCase().includes('permission') ||
@@ -294,7 +328,7 @@ service cloud.firestore {
             </div>
           ) : (
             <div className="text-xs text-slate-500">
-              Belum ada kursi dipilih. Klik nomor kursi di peta bawah untuk memilih.
+              Belum ada kursi dipilih. Klik nomor kursi di peta Blok 1–4 di bawah untuk memilih.
             </div>
           )}
 
@@ -305,42 +339,35 @@ service cloud.firestore {
           )}
         </div>
 
-        {/* Body: Interactive Seat Grid */}
+        {/* Body: 4-Block Interactive Seat Grid */}
         <div className="p-5 overflow-y-auto space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
-              <button
-                type="button"
-                onClick={() => setActiveSide('kiri')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  activeSide === 'kiri'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Sayap Kiri{' '}
-                {kiriCount > 0 && (
-                  <span className="font-mono text-emerald-700 ml-1">
-                    ({kiriCount})
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveSide('kanan')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  activeSide === 'kanan'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Sayap Kanan{' '}
-                {kananCount > 0 && (
-                  <span className="font-mono text-emerald-700 ml-1">
-                    ({kananCount})
-                  </span>
-                )}
-              </button>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+              {VENUE_BLOCKS.map((blk) => {
+                const countInBlock = selectedIds.filter(
+                  (id) => resolveVenueSeat(id)?.block === blk.block
+                ).length;
+                const active = activeBlock === blk.block;
+                return (
+                  <button
+                    key={blk.block}
+                    type="button"
+                    onClick={() => setActiveBlock(blk.block)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {blk.name} · {blk.subtitle}
+                    {countInBlock > 0 && (
+                      <span className="font-mono text-emerald-700 ml-1">
+                        ({countInBlock})
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             {/* Legend */}
@@ -354,66 +381,106 @@ service cloud.firestore {
                 Dipilih Tamu Ini
               </span>
               <span className="inline-flex items-center gap-1.5">
+                <span className="w-3.5 h-3.5 rounded bg-amber-50 border border-amber-300 inline-block" />
+                Area VIP
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3.5 h-3.5 rounded bg-teal-50 border border-teal-300 inline-block" />
+                Panitia (P)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
                 <span className="w-3.5 h-3.5 rounded bg-slate-200 border border-slate-300 inline-block" />
                 Terisi Tamu Lain
               </span>
             </div>
           </div>
 
-          {/* 15 Rows x 10 Seats */}
           <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
-            <div className="min-w-[540px] divide-y divide-slate-100">
-              {Array.from({ length: TOTAL_ROWS }, (_, rIdx) => {
+            <div className="min-w-[420px] divide-y divide-slate-100">
+              {Array.from({ length: activeBlockConfig.rows }, (_, rIdx) => {
                 const rowNum = rIdx + 1;
-                const isVip = rowNum <= 2;
+                const colsCount = getColsForBlockRow(activeBlockConfig, rowNum);
+                const tier = getBlockSeatTier(activeBlockConfig.block, rowNum);
+
                 return (
                   <div
                     key={rowNum}
-                    className={`px-3 py-2 flex items-center gap-3 ${
-                      isVip ? 'bg-amber-50/40' : ''
+                    className={`px-3.5 py-2 flex items-center gap-3 ${
+                      tier === 'vip'
+                        ? 'bg-amber-50/40'
+                        : tier === 'panitia'
+                        ? 'bg-teal-50/40'
+                        : ''
                     }`}
                   >
                     <div className="w-24 shrink-0 text-xs font-mono text-slate-600 tabular-nums flex items-center justify-between">
                       <span>Baris {rowNum}</span>
                       <span
                         className={`text-[10px] font-sans font-semibold ${
-                          isVip ? 'text-amber-700' : 'text-slate-400'
+                          tier === 'vip'
+                            ? 'text-amber-700'
+                            : tier === 'panitia'
+                            ? 'text-teal-700'
+                            : 'text-slate-400'
                         }`}
                       >
-                        {isVip ? 'VIP' : 'Reg'}
+                        {tier === 'vip' ? 'VIP' : tier === 'panitia' ? 'Panitia' : 'Reg'}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-10 gap-1.5 flex-1">
-                      {Array.from({ length: SEATS_PER_ROW }, (_, cIdx) => {
+                    <div
+                      className="grid gap-1.5 flex-1"
+                      style={{
+                        gridTemplateColumns: `repeat(${activeBlockConfig.cols}, minmax(0, 1fr))`,
+                      }}
+                    >
+                      {Array.from({ length: colsCount }, (_, cIdx) => {
                         const colNum = cIdx + 1;
-                        const seatId = buildSeatId(activeSide, rowNum, colNum);
-                        const isSelected = selectedIds.includes(seatId);
-                        const otherOwner = occupiedByOtherMap.get(seatId);
+                        const seatKey = buildVenueSlotKey(
+                          activeBlockConfig.block,
+                          rowNum,
+                          colNum
+                        );
+                        const isSelected = selectedIds.includes(seatKey);
+                        const otherOwner = occupiedByOtherMap.get(seatKey);
                         const isOccupied = Boolean(otherOwner) && !isSelected;
 
                         return (
                           <button
-                            key={seatId}
+                            key={seatKey}
                             type="button"
                             disabled={isOccupied}
                             onClick={() =>
-                              toggleGridSeat(activeSide, rowNum, colNum)
+                              toggleGridSeat(activeBlockConfig.block, rowNum, colNum)
                             }
                             title={
                               isOccupied
                                 ? `Terisi oleh ${otherOwner}`
-                                : `${buildSeatLabel(activeSide, rowNum, colNum)}`
+                                : formatVenueSlotLabel(
+                                    activeBlockConfig.block,
+                                    rowNum,
+                                    colNum
+                                  )
                             }
                             className={`h-8 rounded text-xs font-mono font-semibold tabular-nums transition-colors border ${
                               isSelected
                                 ? 'bg-emerald-700 border-emerald-800 text-white'
                                 : isOccupied
                                 ? 'bg-slate-200 border-slate-300 text-slate-400 cursor-not-allowed line-through'
+                                : tier === 'vip'
+                                ? 'bg-amber-50 border-amber-300 text-amber-800 hover:border-amber-600'
+                                : tier === 'panitia'
+                                ? 'bg-teal-50 border-teal-300 text-teal-800 hover:border-teal-600'
                                 : 'bg-white border-slate-200 text-slate-800 hover:border-slate-900 hover:bg-slate-50'
                             }`}
                           >
-                            {colNum}
+                            {isSelected
+                              ? colNum
+                              : tier === 'vip'
+                              ? `VIP ${colNum}`
+                              : tier === 'panitia'
+                              ? `P${colNum}`
+                              : colNum}
                           </button>
                         );
                       })}

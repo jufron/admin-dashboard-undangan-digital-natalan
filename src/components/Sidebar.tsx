@@ -1,11 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, FolderOpen, Layers, SlidersHorizontal, X } from 'lucide-react';
+import {
+  Armchair,
+  ChevronDown,
+  ChevronRight,
+  FolderOpen,
+  Layers,
+  SlidersHorizontal,
+  Users,
+  X,
+} from 'lucide-react';
 import { SchemaAnalysis } from '../types/guest';
 import { TARGET_PROJECT_ID } from '../lib/firebase';
 
 const PINNED_COLLECTION = 'rsvps';
 
+export type DashboardPage = 'guests' | 'seats';
+
 interface SidebarProps {
+  activePage: DashboardPage;
+  onChangePage: (page: DashboardPage) => void;
+  guestCount: number;
+  occupiedSeatCount: number;
   collectionPath: string;
   onApplyCollectionPath: (nextPath: string) => void;
   recentCollections: string[];
@@ -26,6 +41,10 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  activePage,
+  onChangePage,
+  guestCount,
+  occupiedSeatCount,
   collectionPath,
   onApplyCollectionPath,
   recentCollections,
@@ -93,6 +112,64 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+        {/* Primary Navigation */}
+        <section className="space-y-1.5">
+          <div className="text-xs font-semibold text-slate-500 px-1 pb-1">
+            Menu Utama
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onChangePage('guests');
+              onCloseMobile();
+            }}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+              activePage === 'guests'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Users className="w-4 h-4 shrink-0" />
+              <span>Daftar Tamu</span>
+            </span>
+            <span
+              className={`font-mono text-[11px] tabular-nums ${
+                activePage === 'guests' ? 'text-slate-300' : 'text-slate-400'
+              }`}
+            >
+              {guestCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onChangePage('seats');
+              onCloseMobile();
+            }}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+              activePage === 'seats'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Armchair className="w-4 h-4 shrink-0" />
+              <span>Tracking Kursi</span>
+            </span>
+            <span
+              className={`font-mono text-[11px] tabular-nums ${
+                activePage === 'seats' ? 'text-slate-300' : 'text-slate-400'
+              }`}
+            >
+              {occupiedSeatCount}/300
+            </span>
+          </button>
+        </section>
+
+        <div className="border-t border-slate-200" />
+
         {/* Collection Selection */}
         <section className="space-y-3">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
@@ -137,8 +214,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </form>
         </section>
 
-        {/* Visible Columns */}
-        {schema.fields.length > 0 && (
+        {/* Visible Columns (only on guests table view) */}
+        {activePage === 'guests' && schema.fields.length > 0 && (
           <>
             <div className="border-t border-slate-200" />
             <section className="space-y-2.5">

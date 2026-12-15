@@ -22,6 +22,7 @@ import {
   initAuth,
   logoutGoogle,
   markGuestCheckIn,
+  releaseSeatDocument,
   scanCommonCollections,
   subscribeSeats,
   TARGET_PROJECT_ID,
@@ -29,6 +30,7 @@ import {
 } from './lib/firebase';
 import { getRegistrationCodeMeta } from './lib/registration-code';
 import { extractGuestPartyAndSeats } from './lib/guest-details';
+import { buildSeatTrackingIndex } from './lib/seat-layout';
 import {
   analyzeSchema,
   computeSummary,
@@ -45,7 +47,7 @@ import {
   SeatRecord,
 } from './types/guest';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Sidebar } from './components/Sidebar';
+import { DashboardPage, Sidebar } from './components/Sidebar';
 import { KpiStrip } from './components/KpiStrip';
 import { GuestTable, SortDirection } from './components/GuestTable';
 import { DocumentDrawer } from './components/DocumentDrawer';
@@ -53,6 +55,7 @@ import { GoogleSheetsModal } from './components/GoogleSheetsModal';
 import { QrCheckInModal } from './components/QrCheckInModal';
 import { EditSeatModal } from './components/EditSeatModal';
 import { DeleteGuestModal } from './components/DeleteGuestModal';
+import { SeatTrackingView } from './components/SeatTrackingView';
 
 const STORAGE_COLLECTION_KEY = 'guest_dashboard_collection_path_v2';
 const STORAGE_RECENT_KEY = 'guest_dashboard_recent_collections';
@@ -115,11 +118,13 @@ function DashboardApp() {
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
 
   // Panels & modals
+  const [activePage, setActivePage] = useState<DashboardPage>('guests');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [selectedGuestId, setSelectedGuestId] = useState<string | null>(null);
   const [editingSeatGuestId, setEditingSeatGuestId] = useState<string | null>(null);
   const [deletingGuestId, setDeletingGuestId] = useState<string | null>(null);
   const [occupiedSeats, setOccupiedSeats] = useState<SeatRecord[]>([]);
+  const [seatsError, setSeatsError] = useState<FirestoreErrorInfo | null>(null);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrInitialMode, setQrInitialMode] = useState<'camera' | 'code'>('camera');
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
@@ -198,9 +203,19 @@ function DashboardApp() {
     };
   }, [collectionPath, databaseId, reloadNonce]);
 
-  // Subscribe to shared seats collection so Edit Seat knows occupied seats in real time
+  // Subscribe to shared seats collection so Edit Seat & Tracking Kursi know occupied seats in real time
   useEffect(() => {
-    const unsubscribe = subscribeSeats(databaseId, setOccupiedSeats);
+    setSeatsError(null);
+    const unsubscribe = subscribeSeats(
+      databaseId,
+      (seats) => {
+        setOccupiedSeats(seats);
+        setSeatsError(null);
+      },
+      (errInfo) => {
+        setSeatsError(errInfo);
+      }
+    );
     return () => unsubscribe();
   }, [databaseId, reloadNonce]);
 
@@ -234,6 +249,11 @@ function DashboardApp() {
   const summary = useMemo(
     () => computeSummary(normalizedRows),
     [normalizedRows]
+  );
+
+  const occupiedSeatCount = useMemo(
+    () => buildSeatTrackingIndex(normalizedRows, occupiedSeats).stats.occupiedGuestSeats,
+    [normalizedRows, occupiedSeats]
   );
 
   const selectedGuest = useMemo(
@@ -434,6 +454,12 @@ function DashboardApp() {
     setTimeout(() => setExportFeedback(null), 4000);
   };
 
+  const handleReleaseOrphanSeat = async (seatDocId: string) => {
+    await releaseSeatDocument(databaseId, seatDocId);
+    setExportFeedback(`Dokumen kursi seats/${seatDocId} berhasil dilepaskan dari Firestore.`);
+    setTimeout(() => setExportFeedback(null), 3500);
+  };
+
   const handleExportExcel = () => {
     if (filteredAndSortedRows.length === 0) return;
     const fileName = exportGuestsToExcel(
@@ -475,6 +501,10 @@ function DashboardApp() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
       <Sidebar
+        activePage={activePage}
+        onChangePage={setActivePage}
+        guestCount={normalizedRows.length}
+        occupiedSeatCount={occupiedSeatCount}
         collectionPath={collectionPath}
         onApplyCollectionPath={handleApplyCollectionPath}
         recentCollections={recentCollections}
@@ -502,12 +532,14 @@ function DashboardApp() {
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
               className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg"
-              aria-label="Buka panel koleksi Firestore"
+              aria-label="Buka panel navigasi"
             >
               <Menu className="w-5 h-5" />
             </button>
             <h1 className="text-base sm:text-lg font-semibold text-slate-900 tracking-tight whitespace-nowrap truncate">
-              Daftar Tamu Undangan
+              {activePage === 'seats'
+                ? 'Tracking & Pencocokan Kursi'
+                : 'Daftar Tamu Undangan'}
             </h1>
           </div>
 
@@ -596,148 +628,164 @@ function DashboardApp() {
             </div>
           )}
 
-          {/* KPI Summary Strip */}
-          <KpiStrip summary={summary} loading={loading} />
+          {activePage === 'seats' ? (
+            <SeatTrackingView
+              rows={normalizedRows}
+              occupiedSeats={occupiedSeats}
+              seatsError={seatsError}
+              loading={loading}
+              collectionPath={collectionPath}
+              onSelectGuest={(guest) => setSelectedGuestId(guest.id)}
+              onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
+              onToggleCheckIn={handleToggleCheckIn}
+              onReleaseOrphanSeat={handleReleaseOrphanSeat}
+            />
+          ) : (
+            <>
+              {/* KPI Summary Strip */}
+              <KpiStrip summary={summary} loading={loading} />
 
-          {/* Search & Segmented Check-In / RSVP Filter Toolbar */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex items-center gap-2 flex-1 max-w-xl">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari nama tamu, kode tabel, kode UID, atau kontak..."
-                  className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
-                />
-                {searchQuery && (
+              {/* Search & Segmented Check-In / RSVP Filter Toolbar */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 flex-1 max-w-xl">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Cari nama tamu, kode tabel, kode UID, atau kontak..."
+                      className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        aria-label="Hapus pencarian"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                    aria-label="Hapus pencarian"
+                    onClick={() => {
+                      setQrInitialMode('code');
+                      setQrModalOpen(true);
+                    }}
+                    disabled={normalizedRows.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <Keyboard className="w-3.5 h-3.5" />
+                    <span>Cek Kode</span>
                   </button>
-                )}
+                </div>
+
+                <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
+                  <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                    {(
+                      [
+                        { id: 'all', label: 'Semua', count: summary.totalGuests },
+                        {
+                          id: 'checked-in',
+                          label: 'Sudah Hadir',
+                          count: summary.checkedInGuests,
+                        },
+                        {
+                          id: 'not-checked-in',
+                          label: 'Belum Check-In',
+                          count: summary.notCheckedInGuests,
+                        },
+                        {
+                          id: 'declined',
+                          label: 'Tidak Hadir',
+                          count: summary.declinedGuests,
+                        },
+                      ] as const
+                    ).map((tab) => {
+                      const active = rsvpFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setRsvpFilter(tab.id)}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {tab.label}{' '}
+                          <span className="font-mono tabular-nums text-slate-400 ml-1">
+                            {tab.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setReloadNonce((n) => n + 1)}
+                    className="p-2 bg-white border border-slate-200 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
+                    title="Muat ulang data Firestore"
+                    aria-label="Muat ulang data Firestore"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setQrInitialMode('code');
-                  setQrModalOpen(true);
+
+              {/* Row count & quick hint */}
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <div>
+                  Menampilkan{' '}
+                  <span className="font-mono font-medium text-slate-900 tabular-nums">
+                    {filteredAndSortedRows.length.toLocaleString('id-ID')}
+                  </span>{' '}
+                  dari{' '}
+                  <span className="font-mono tabular-nums">
+                    {normalizedRows.length.toLocaleString('id-ID')}
+                  </span>{' '}
+                  dokumen
+                  <span className="hidden sm:inline">
+                    {' '}
+                    · Klik baris tamu untuk memeriksa detail dokumen atau Scan QR untuk check-in
+                  </span>
+                </div>
+              </div>
+
+              {/* Main Data Grid */}
+              <GuestTable
+                rows={filteredAndSortedRows}
+                totalUnfilteredCount={normalizedRows.length}
+                visibleFields={effectiveVisibleColumns}
+                statusField={effectiveStatusField}
+                paxField={effectivePaxField}
+                loading={loading}
+                errorInfo={errorInfo}
+                dbDiagnostic={null}
+                databaseId={databaseId}
+                collectionPath={collectionPath}
+                sortKey={sortKey}
+                sortDir={sortDir}
+                onSort={handleSort}
+                onSelectGuest={(guest) => setSelectedGuestId(guest.id)}
+                onToggleCheckIn={handleToggleCheckIn}
+                onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
+                onDeleteGuest={(guest) => setDeletingGuestId(guest.id)}
+                onRetry={() => setReloadNonce((n) => n + 1)}
+                onResetFilters={() => {
+                  setSearchQuery('');
+                  setRsvpFilter('all');
                 }}
-                disabled={normalizedRows.length === 0}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Keyboard className="w-3.5 h-3.5" />
-                <span>Cek Kode</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
-              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-                {(
-                  [
-                    { id: 'all', label: 'Semua', count: summary.totalGuests },
-                    {
-                      id: 'checked-in',
-                      label: 'Sudah Hadir',
-                      count: summary.checkedInGuests,
-                    },
-                    {
-                      id: 'not-checked-in',
-                      label: 'Belum Check-In',
-                      count: summary.notCheckedInGuests,
-                    },
-                    {
-                      id: 'declined',
-                      label: 'Tidak Hadir',
-                      count: summary.declinedGuests,
-                    },
-                  ] as const
-                ).map((tab) => {
-                  const active = rsvpFilter === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setRsvpFilter(tab.id)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {tab.label}{' '}
-                      <span className="font-mono tabular-nums text-slate-400 ml-1">
-                        {tab.count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setReloadNonce((n) => n + 1)}
-                className="p-2 bg-white border border-slate-200 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
-                title="Muat ulang data Firestore"
-                aria-label="Muat ulang data Firestore"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Row count & quick hint */}
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <div>
-              Menampilkan{' '}
-              <span className="font-mono font-medium text-slate-900 tabular-nums">
-                {filteredAndSortedRows.length.toLocaleString('id-ID')}
-              </span>{' '}
-              dari{' '}
-              <span className="font-mono tabular-nums">
-                {normalizedRows.length.toLocaleString('id-ID')}
-              </span>{' '}
-              dokumen
-              <span className="hidden sm:inline">
-                {' '}
-                · Klik baris tamu untuk memeriksa detail dokumen atau Scan QR untuk check-in
-              </span>
-            </div>
-          </div>
-
-          {/* Main Data Grid */}
-          <GuestTable
-            rows={filteredAndSortedRows}
-            totalUnfilteredCount={normalizedRows.length}
-            visibleFields={effectiveVisibleColumns}
-            statusField={effectiveStatusField}
-            paxField={effectivePaxField}
-            loading={loading}
-            errorInfo={errorInfo}
-            dbDiagnostic={null}
-            databaseId={databaseId}
-            collectionPath={collectionPath}
-            sortKey={sortKey}
-            sortDir={sortDir}
-            onSort={handleSort}
-            onSelectGuest={(guest) => setSelectedGuestId(guest.id)}
-            onToggleCheckIn={handleToggleCheckIn}
-            onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
-            onDeleteGuest={(guest) => setDeletingGuestId(guest.id)}
-            onRetry={() => setReloadNonce((n) => n + 1)}
-            onResetFilters={() => {
-              setSearchQuery('');
-              setRsvpFilter('all');
-            }}
-            onOpenSidebar={() => setMobileSidebarOpen(true)}
-            onSelectCollection={handleApplyCollectionPath}
-            onScanCollections={() => scanCommonCollections(databaseId)}
-          />
+                onOpenSidebar={() => setMobileSidebarOpen(true)}
+                onSelectCollection={handleApplyCollectionPath}
+                onScanCollections={() => scanCommonCollections(databaseId)}
+              />
+            </>
+          )}
         </main>
       </div>
 
