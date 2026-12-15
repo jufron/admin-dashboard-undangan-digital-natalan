@@ -306,13 +306,25 @@ export interface VenueSeatSlot {
   isLegacyFormat: boolean;
 }
 
+export interface UnseatedAreaGuest {
+  guest: NormalizedGuestRow;
+  tier: 'vip' | 'panitia';
+}
+
 export interface SeatTrackingStats {
   totalCapacity: number;
   occupiedGuestSeats: number;
+  totalOccupiedOrSpecialSeats: number;
   vipCapacity: number;
   vipOccupied: number;
+  vipGuestCount: number;
+  unseatedVipPax: number;
+  vipTotalUsed: number;
   panitiaCapacity: number;
   panitiaOccupiedByGuest: number;
+  panitiaGuestCount: number;
+  unseatedPanitiaPax: number;
+  panitiaTotalUsed: number;
   availableGeneralSeats: number;
   matchedCount: number;
   rsvpOnlyCount: number;
@@ -326,7 +338,55 @@ export interface SeatTrackingIndex {
   slotsByKey: Map<string, VenueSeatSlot>;
   extraSlots: VenueSeatSlot[];
   allOccupiedOrMismatchedSlots: VenueSeatSlot[];
+  unseatedAreaGuests: UnseatedAreaGuest[];
   stats: SeatTrackingStats;
+}
+
+export function detectGuestSeatTier(guest: NormalizedGuestRow): SeatAreaTier {
+  const candidateFields = [
+    guest.raw.kategoriTamu,
+    guest.raw.kategori_tamu,
+    guest.raw.tipeTempatDuduk,
+    guest.raw.tipe_tempat_duduk,
+    guest.raw.jenisKursi,
+    guest.raw.jenis_kursi,
+    guest.raw.tier,
+    guest.raw.kategori,
+    guest.raw.category,
+    guest.raw.area,
+    guest.raw.role,
+    guest.flatFields.kategoriTamu,
+    guest.flatFields.tipeTempatDuduk,
+  ];
+
+  const combined = candidateFields
+    .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map((v) => String(v).toLowerCase())
+    .join(' ');
+
+  if (/\bvip\b/.test(combined)) {
+    return 'vip';
+  }
+  if (
+    combined.includes('panitia') ||
+    combined.includes('pengisi') ||
+    combined.includes('pelayan') ||
+    combined.includes('petugas') ||
+    combined.includes('usher')
+  ) {
+    return 'panitia';
+  }
+
+  // Fallback check on kursiLabels if someone wrote "VIP" or "Panitia" as text without coordinates
+  const rawLabels = Array.isArray(guest.raw.kursiLabels)
+    ? guest.raw.kursiLabels.map((x) => String(x).toLowerCase()).join(' ')
+    : '';
+  if (/\bvip\b/.test(rawLabels)) return 'vip';
+  if (rawLabels.includes('panitia') || rawLabels.includes('pengisi')) {
+    return 'panitia';
+  }
+
+  return 'reguler';
 }
 
 function getGuestCandidateUids(guest: NormalizedGuestRow): Set<string> {
@@ -400,6 +460,7 @@ export function buildSeatTrackingIndex(
 ): SeatTrackingIndex {
   const slotsByKey = new Map<string, VenueSeatSlot>();
   const extraSlotsMap = new Map<string, VenueSeatSlot>();
+  const guestsWithAssignedSeats = new Set<string>();
 
   // 1. Initialize all 300 venue slots in exact 4-block structure
   for (const cfg of VENUE_BLOCKS) {
@@ -473,6 +534,7 @@ export function buildSeatTrackingIndex(
         const slot = slotsByKey.get(resolved.canonicalKey);
         if (slot && !seenKeysForGuest.has(slot.key)) {
           seenKeysForGuest.add(slot.key);
+          guestsWithAssignedSeats.add(guest.id);
           slot.rsvpOwners.push(guest);
           if (resolved.isLegacyMapped) {
             slot.isLegacyFormat = true;
@@ -485,18 +547,54 @@ export function buildSeatTrackingIndex(
       } else {
         const token = idToken || labelToken;
         if (!token) continue;
+        // Ignore pure area label text like "VIP" or "Panitia" without seat coordinates
+        const lowerTok = token.trim().toLowerCase();
+        if (
+          lowerTok === 'vip' ||
+          lowerTok === 'panitia' ||
+          lowerTok === 'pengisi' ||
+          lowerTok === 'area vip' ||
+          lowerTok === 'area panitia'
+        ) {
+          continue;
+        }
         const extra = getOrCreateExtraSlot(
           token,
           labelToken || idToken,
-          'reguler'
+          detectGuestSeatTier(guest)
         );
         if (!seenKeysForGuest.has(extra.key)) {
           seenKeysForGuest.add(extra.key);
+          guestsWithAssignedSeats.add(guest.id);
           extra.rsvpOwners.push(guest);
           if (!extra.rawSeatLabels.includes(token)) {
             extra.rawSeatLabels.push(token);
           }
         }
+      }
+    }
+  }
+
+  // Collect VIP & Panitia guests (especially those without numbered seats assigned)
+  const unseatedAreaGuests: UnseatedAreaGuest[] = [];
+  let vipGuestCount = 0;
+  let unseatedVipPax = 0;
+  let panitiaGuestCount = 0;
+  let unseatedPanitiaPax = 0;
+
+  for (const guest of rows) {
+    const guestTier = detectGuestSeatTier(guest);
+    if (guestTier === 'vip') {
+      vipGuestCount += 1;
+      if (!guestsWithAssignedSeats.has(guest.id)) {
+        unseatedAreaGuests.push({ guest, tier: 'vip' });
+        unseatedVipPax += Math.max(1, guest.paxCount);
+      }
+    } else if (guestTier === 'panitia') {
+      panitiaGuestCount += 1;
+      if (!guestsWithAssignedSeats.has(guest.id)) {
+        unseatedAreaGuests.push({ guest, tier: 'panitia' });
+        unseatedPanitiaPax += Math.max(1, guest.paxCount);
       }
     }
   }
@@ -592,17 +690,29 @@ export function buildSeatTrackingIndex(
     }
   }
 
+  const vipTotalUsed = vipOccupied + unseatedVipPax;
+  const panitiaTotalUsed = panitiaOccupiedByGuest + unseatedPanitiaPax;
+
   return {
     slotsByKey,
     extraSlots,
     allOccupiedOrMismatchedSlots,
+    unseatedAreaGuests,
     stats: {
       totalCapacity: TOTAL_VENUE_CAPACITY,
       occupiedGuestSeats,
+      totalOccupiedOrSpecialSeats:
+        occupiedGuestSeats + unseatedVipPax + unseatedPanitiaPax,
       vipCapacity: TOTAL_VIP_CAPACITY,
       vipOccupied,
+      vipGuestCount,
+      unseatedVipPax,
+      vipTotalUsed,
       panitiaCapacity: TOTAL_PANITIA_CAPACITY,
       panitiaOccupiedByGuest,
+      panitiaGuestCount,
+      unseatedPanitiaPax,
+      panitiaTotalUsed,
       availableGeneralSeats: Math.max(0, TOTAL_GENERAL_CAPACITY - generalOccupied),
       matchedCount,
       rsvpOnlyCount,

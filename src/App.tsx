@@ -271,7 +271,9 @@ function DashboardApp() {
   );
 
   const occupiedSeatCount = useMemo(
-    () => buildSeatTrackingIndex(normalizedRows, occupiedSeats).stats.occupiedGuestSeats,
+    () =>
+      buildSeatTrackingIndex(normalizedRows, occupiedSeats).stats
+        .totalOccupiedOrSpecialSeats,
     [normalizedRows, occupiedSeats]
   );
 

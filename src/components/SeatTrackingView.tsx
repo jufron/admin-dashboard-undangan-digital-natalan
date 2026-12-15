@@ -132,6 +132,29 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
       .sort((a, b) => a.key.localeCompare(b.key, 'id', { numeric: true }));
   }, [index.allOccupiedOrMismatchedSlots, activeFilter, q]);
 
+  const filteredUnseatedAreaGuests = useMemo(() => {
+    return index.unseatedAreaGuests
+      .filter((item) => {
+        if (activeFilter === 'empty' || activeFilter === 'mismatch') {
+          return false;
+        }
+        if (activeFilter === 'vip' && item.tier !== 'vip') return false;
+        if (activeFilter === 'panitia' && item.tier !== 'panitia') return false;
+        if (!q) return true;
+        const areaText =
+          item.tier === 'vip'
+            ? 'vip blok 2 blok 3 area vip tanpa nomor kursi'
+            : 'panitia pengisi blok 4 area panitia tanpa nomor kursi';
+        return item.guest.searchBlob.includes(q) || areaText.includes(q);
+      })
+      .sort((a, b) =>
+        a.guest.displayName.localeCompare(b.guest.displayName, 'id')
+      );
+  }, [index.unseatedAreaGuests, activeFilter, q]);
+
+  const totalListCount =
+    filteredTableSlots.length + filteredUnseatedAreaGuests.length;
+
   const selectedSlot = useMemo(() => {
     if (!selectedSlotKey) return null;
     return (
@@ -187,10 +210,10 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Kursi Terisi Tamu</div>
+          <div className="text-xs text-slate-500">Total Terisi &amp; Terdaftar</div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
-              {stats.occupiedGuestSeats}
+              {stats.totalOccupiedOrSpecialSeats}
             </span>
             <span className="text-xs text-slate-500 font-mono tabular-nums">
               / {stats.totalCapacity} kursi
@@ -202,22 +225,22 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
           <div className="text-xs text-slate-500">Area VIP (Blok 2 &amp; 3 · Brs 1–3)</div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-semibold text-amber-700 font-mono tabular-nums">
-              {stats.vipOccupied}
+              {stats.vipTotalUsed}
             </span>
             <span className="text-xs text-slate-500 font-mono tabular-nums">
-              / {stats.vipCapacity} VIP
+              / {stats.vipCapacity} VIP ({stats.vipGuestCount} data)
             </span>
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Umum Tersedia &amp; Panitia</div>
+          <div className="text-xs text-slate-500">Umum &amp; Panitia (Blok 4)</div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-semibold text-emerald-700 font-mono tabular-nums">
               {stats.availableGeneralSeats}
             </span>
             <span className="text-xs text-slate-500 font-mono tabular-nums">
-              sisa umum · {stats.panitiaCapacity} Panitia (P)
+              sisa umum · {stats.panitiaTotalUsed}/{stats.panitiaCapacity} Panitia ({stats.panitiaGuestCount} data)
             </span>
           </div>
         </div>
@@ -288,10 +311,20 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
           {(
             [
               { id: 'all', label: 'Semua' },
-              { id: 'occupied', label: `Terisi (${stats.occupiedGuestSeats + stats.extraSeatCount})` },
+              {
+                id: 'occupied',
+                label: `Terisi (${
+                  stats.occupiedGuestSeats +
+                  stats.extraSeatCount +
+                  index.unseatedAreaGuests.length
+                })`,
+              },
               { id: 'empty', label: 'Kosong' },
-              { id: 'vip', label: 'VIP (39)' },
-              { id: 'panitia', label: 'Panitia (56)' },
+              { id: 'vip', label: `VIP (${stats.vipTotalUsed}/${stats.vipCapacity})` },
+              {
+                id: 'panitia',
+                label: `Panitia (${stats.panitiaTotalUsed}/${stats.panitiaCapacity})`,
+              },
               { id: 'mismatch', label: `Perlu Cek (${mismatchTotal})` },
             ] as const
           ).map((tab) => {
@@ -609,6 +642,81 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                     );
                   })}
                 </div>
+              ) : selectedSlot.tier === 'vip' || selectedSlot.tier === 'panitia' ? (
+                (() => {
+                  const areaGuests = index.unseatedAreaGuests.filter(
+                    (g) => g.tier === selectedSlot.tier
+                  );
+                  if (areaGuests.length === 0) {
+                    return (
+                      <div className="text-xs text-slate-500">
+                        Belum ada data tamu {selectedSlot.tier === 'vip' ? 'VIP' : 'Panitia'} di{' '}
+                        <span className="font-mono">{collectionPath}</span>.
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="text-[11px] text-slate-500">
+                        Kursi area {selectedSlot.tier === 'vip' ? 'VIP' : 'Panitia'} tidak di-set per nomor kursi. Berikut data pendaftar di area ini ({areaGuests.length}):
+                      </div>
+                      <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                        {areaGuests.map(({ guest: areaGuest }) => {
+                          const codeMeta = getRegistrationCodeMeta(
+                            areaGuest.id,
+                            areaGuest.raw
+                          );
+                          const isCheckingIn = checkingInGuestId === areaGuest.id;
+                          return (
+                            <div
+                              key={areaGuest.id}
+                              className="bg-white border border-slate-200 rounded-lg p-2.5 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-slate-900 truncate">
+                                  {areaGuest.displayName}
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-500">
+                                  Kode {codeMeta.digits6} · {areaGuest.paxCount} pax ·{' '}
+                                  <span
+                                    className={
+                                      areaGuest.checkedIn
+                                        ? 'text-emerald-700 font-semibold'
+                                        : 'text-amber-600'
+                                    }
+                                  >
+                                    {areaGuest.checkedIn ? 'Hadir' : 'Belum'}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectGuest(areaGuest)}
+                                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50"
+                                >
+                                  Detail
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isCheckingIn}
+                                  onClick={() => handleQuickCheckIn(areaGuest)}
+                                  className={`px-2 py-1 text-[11px] font-medium rounded ${
+                                    areaGuest.checkedIn
+                                      ? 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                                      : 'text-white bg-emerald-700 hover:bg-emerald-800'
+                                  }`}
+                                >
+                                  {areaGuest.checkedIn ? 'Batal' : 'Hadir'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()
               ) : (
                 <div className="text-xs text-slate-500">
                   Tidak ada tamu di <span className="font-mono">{collectionPath}</span> yang memakai kursi ini.
@@ -721,18 +829,18 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
 
       {/* Matching Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+        <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-slate-700">
-            Daftar Pencocokan Kursi &amp; Nama Tamu ({filteredTableSlots.length})
+            Daftar Kursi, VIP, Panitia &amp; Nama Tamu ({totalListCount})
           </div>
           <div className="text-[11px] text-slate-400">
-            Menampilkan kursi yang terisi atau memiliki selisih data
+            Menampilkan kursi bernomor serta data tamu VIP &amp; Panitia (tanpa set kursi)
           </div>
         </div>
 
-        {filteredTableSlots.length === 0 ? (
+        {totalListCount === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
-            Tidak ada kursi terisi atau selisih data yang cocok dengan filter saat ini.
+            Tidak ada data kursi, VIP, atau Panitia yang cocok dengan filter saat ini.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -753,6 +861,119 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[13px]">
+                {filteredUnseatedAreaGuests.map(({ guest, tier }) => {
+                  const codeMeta = getRegistrationCodeMeta(guest.id, guest.raw);
+                  const ps = extractGuestPartyAndSeats(guest);
+                  const isCheckingIn = checkingInGuestId === guest.id;
+                  return (
+                    <tr
+                      key={`area-${guest.id}`}
+                      onClick={() => onSelectGuest(guest)}
+                      className="hover:bg-slate-50 cursor-pointer transition-colors align-top"
+                    >
+                      <td className="py-3 px-3.5 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                        <div>Tanpa Nomor Kursi</div>
+                        <div className="text-[11px] font-normal text-slate-400 mt-0.5">
+                          {tier === 'vip'
+                            ? 'Area VIP · Blok 2 & 3'
+                            : 'Area Panitia · Blok 4'}
+                          {guest.paxCount > 1 ? ` · ${guest.paxCount} pax` : ''}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3.5 text-xs whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            tier === 'vip' ? 'text-amber-700' : 'text-teal-700'
+                          }`}
+                        >
+                          {tier === 'vip' ? 'VIP' : 'Panitia (P)'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3.5 min-w-[210px] max-w-[320px]">
+                        <div className="font-semibold text-slate-900 text-sm">
+                          {guest.displayName}
+                        </div>
+                        {ps.companions.length > 0 && (
+                          <div className="text-xs text-slate-500 mt-0.5">
+                            Bersama: {ps.companions.join(', ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3.5 font-mono text-xs tabular-nums whitespace-nowrap">
+                        <div className="font-semibold text-slate-900">
+                          {codeMeta.digits6}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {codeMeta.prefix6}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3.5 text-xs whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            guest.checkedIn ? 'text-emerald-700' : 'text-amber-600'
+                          }`}
+                        >
+                          {guest.checkedIn ? 'Hadir' : 'Belum'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3.5 text-xs whitespace-nowrap">
+                        <div
+                          className={`font-medium ${
+                            tier === 'vip' ? 'text-amber-700' : 'text-teal-700'
+                          }`}
+                        >
+                          Data Area {tier === 'vip' ? 'VIP' : 'Panitia'} (Tidak Set Kursi)
+                        </div>
+                      </td>
+                      <td className="py-3 px-3.5 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectGuest(guest);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 whitespace-nowrap"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Detail</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditSeats(guest);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 whitespace-nowrap"
+                          >
+                            <Armchair className="w-3.5 h-3.5" />
+                            <span>Set Kursi</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isCheckingIn}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleQuickCheckIn(guest);
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                              guest.checkedIn
+                                ? 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                                : 'text-white bg-emerald-700 hover:bg-emerald-800'
+                            }`}
+                          >
+                            {isCheckingIn ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <UserCheck className="w-3.5 h-3.5" />
+                            )}
+                            <span>{guest.checkedIn ? 'Batal' : 'Hadir'}</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {filteredTableSlots.map((slot) => {
                   const primaryOwner = slot.rsvpOwners[0];
                   const codeMeta = primaryOwner
