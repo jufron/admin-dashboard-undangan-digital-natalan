@@ -118,19 +118,10 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
         typeof r.raw.uid === 'string' && r.raw.uid.trim()
           ? r.raw.uid.trim()
           : r.id;
-      ownerNameByUid.set(uid, r.displayName);
-      ownerNameByUid.set(r.id, r.displayName);
-    }
-
-    for (const s of occupiedSeats) {
-      if (s.uid && s.uid !== guestUid && s.uid !== guest.id) {
-        const ownerName = ownerNameByUid.get(s.uid) || s.guestName || 'Tamu lain';
-        const resolved = resolveVenueSeat(s.id, s);
-        if (resolved) {
-          map.set(resolved.canonicalKey, ownerName);
-        }
-        map.set(s.id, ownerName);
+      if (!ownerNameByUid.has(uid)) {
+        ownerNameByUid.set(uid, r.displayName);
       }
+      ownerNameByUid.set(r.id, r.displayName);
     }
 
     for (const r of allRows) {
@@ -142,6 +133,19 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
         }
         if (!map.has(sId)) {
           map.set(sId, r.displayName);
+        }
+      }
+    }
+
+    for (const s of occupiedSeats) {
+      if (s.uid && s.uid !== guestUid && s.uid !== guest.id) {
+        const ownerName = ownerNameByUid.get(s.uid) || s.guestName || 'Tamu lain';
+        const resolved = resolveVenueSeat(s.id, s);
+        if (resolved && !map.has(resolved.canonicalKey)) {
+          map.set(resolved.canonicalKey, ownerName);
+        }
+        if (!map.has(s.id)) {
+          map.set(s.id, ownerName);
         }
       }
     }

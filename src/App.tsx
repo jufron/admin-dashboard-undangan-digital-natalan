@@ -467,7 +467,8 @@ function DashboardApp() {
       databaseId,
       collectionPath,
       guest,
-      occupiedSeats
+      occupiedSeats,
+      normalizedRows
     );
     if (selectedGuestId === guest.id) {
       setSelectedGuestId(null);

@@ -560,24 +560,168 @@ export interface DeleteGuestResult {
   cleanupWarning?: string;
 }
 
+async function sha256Hex(text: string): Promise<string | null> {
+  try {
+    if (!globalThis.crypto?.subtle) return null;
+    const data = new TextEncoder().encode(text);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return null;
+  }
+}
+
+function readRawStringFields(
+  raw: Record<string, unknown>,
+  keys: string[]
+): string[] {
+  const out: string[] = [];
+  for (const key of keys) {
+    const v = raw[key];
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (trimmed && trimmed !== '-') {
+        out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+
+function collectGuestUids(guest: NormalizedGuestRow): string[] {
+  return Array.from(
+    new Set(
+      [
+        guest.id,
+        typeof guest.raw.uid === 'string' ? guest.raw.uid.trim() : '',
+        typeof guest.raw.userId === 'string' ? guest.raw.userId.trim() : '',
+      ].filter(Boolean)
+    )
+  );
+}
+
+function collectGuestPhoneVariants(guest: NormalizedGuestRow): string[] {
+  const raws = readRawStringFields(guest.raw, [
+    'nomorHpKanonik',
+    'nomorHp',
+    'noHp',
+    'hp',
+    'telepon',
+    'phone',
+    'whatsapp',
+    'wa',
+  ]);
+  const variants = new Set<string>();
+  for (const val of raws) {
+    variants.add(val);
+    variants.add(val.toLowerCase());
+    const digits = val.replace(/\D/g, '');
+    if (digits) {
+      variants.add(digits);
+      if (digits.startsWith('0')) {
+        variants.add(`62${digits.slice(1)}`);
+        variants.add(`+62${digits.slice(1)}`);
+      } else if (digits.startsWith('62')) {
+        variants.add(`0${digits.slice(2)}`);
+        variants.add(`+${digits}`);
+      } else if (digits.startsWith('8')) {
+        variants.add(`0${digits}`);
+        variants.add(`62${digits}`);
+        variants.add(`+62${digits}`);
+      }
+    }
+  }
+  return Array.from(variants);
+}
+
+function collectGuestNameVariants(guest: NormalizedGuestRow): string[] {
+  const raws = Array.from(
+    new Set([
+      ...readRawStringFields(guest.raw, [
+        'namaLengkap',
+        'nama',
+        'name',
+        'fullName',
+      ]),
+      ...(guest.displayName && guest.displayName !== '(Tanpa Nama)'
+        ? [guest.displayName.trim()]
+        : []),
+    ])
+  );
+  const variants = new Set<string>();
+  for (const val of raws) {
+    variants.add(val);
+    const lower = val.toLowerCase();
+    variants.add(lower);
+    variants.add(lower.replace(/\s+/g, ' ').trim());
+    const alnum = lower.replace(/[^a-z0-9]/g, '');
+    if (alnum) variants.add(alnum);
+  }
+  return Array.from(variants);
+}
+
+function collectGuestAddressVariants(guest: NormalizedGuestRow): string[] {
+  const raws = readRawStringFields(guest.raw, ['alamat', 'address', 'domisili']);
+  const variants = new Set<string>();
+  for (const val of raws) {
+    variants.add(val);
+    const lower = val.toLowerCase();
+    variants.add(lower);
+    variants.add(lower.replace(/\s+/g, ' ').trim());
+    const alnum = lower.replace(/[^a-z0-9]/g, '');
+    if (alnum) variants.add(alnum);
+  }
+  return Array.from(variants);
+}
+
+async function resolveSafeHashIds(
+  directHashes: string[],
+  otherDirectHashes: Set<string>,
+  guestVariants: string[],
+  otherVariants: Set<string>
+): Promise<string[]> {
+  const safeIds = new Set<string>();
+  for (const h of directHashes) {
+    if (h && !otherDirectHashes.has(h)) {
+      safeIds.add(h);
+    }
+  }
+  const uniqueGuestVariants = guestVariants.filter((v) => !otherVariants.has(v));
+  const computed = await Promise.all(uniqueGuestVariants.map((v) => sha256Hex(v)));
+  for (const h of computed) {
+    if (h && !otherDirectHashes.has(h)) {
+      safeIds.add(h);
+    }
+  }
+  return Array.from(safeIds);
+}
+
 async function deleteCollectionLockDocsForGuest(
   db: Firestore,
   lockCollectionName: 'rsvp_phones' | 'rsvp_names' | 'rsvp_addresses',
-  directHashIds: string[],
-  candidateUids: string[]
+  safeHashIds: string[],
+  exclusiveUids: string[],
+  protectedHashIds: Set<string>
 ): Promise<{ deletedCount: number; permissionDenied: boolean; errorMsg?: string }> {
-  const docIds = new Set<string>(directHashIds.filter(Boolean));
+  const docIds = new Set<string>(
+    safeHashIds.filter((id) => Boolean(id) && !protectedHashIds.has(id))
+  );
 
-  for (const uid of candidateUids) {
+  // Only query by `uid` when that `uid` is NOT shared with any other remaining guest
+  for (const uid of exclusiveUids) {
     try {
       const snap = await getDocsFromServer(
         query(collection(db, lockCollectionName), where('uid', '==', uid))
       );
       for (const d of snap.docs) {
-        docIds.add(d.id);
+        if (!protectedHashIds.has(d.id)) {
+          docIds.add(d.id);
+        }
       }
     } catch {
-      // Fall back to direct hash IDs if querying is restricted
+      // Fall back to direct/computed hash IDs if querying is restricted
     }
   }
 
@@ -613,7 +757,8 @@ export async function deleteGuestAndReleaseSeats(
   databaseId: string,
   collectionPath: string,
   guest: NormalizedGuestRow,
-  knownOccupiedSeats: SeatRecord[] = []
+  knownOccupiedSeats: SeatRecord[] = [],
+  allRows: NormalizedGuestRow[] = []
 ): Promise<DeleteGuestResult> {
   const segments = collectionPath
     .split('/')
@@ -625,15 +770,60 @@ export async function deleteGuestAndReleaseSeats(
   }
 
   const fullPath = `${segments.join('/')}/${guest.id}`;
-  const candidateUids = Array.from(
-    new Set(
-      [
-        guest.id,
-        typeof guest.raw.uid === 'string' ? guest.raw.uid.trim() : '',
-        typeof guest.raw.userId === 'string' ? guest.raw.userId.trim() : '',
-      ].filter(Boolean)
-    )
-  );
+  const candidateUids = collectGuestUids(guest);
+
+  // Build strict isolation sets from all remaining guests so deleting 1 guest
+  // NEVER touches another guest's seats or locks (even under shared Panitia UIDs).
+  const remainingRows = allRows.filter((r) => r.id !== guest.id);
+  const remainingUidSet = new Set<string>();
+  const seatIdsClaimedByOthers = new Set<string>();
+  const otherDirectPhoneHashes = new Set<string>();
+  const otherDirectNameHashes = new Set<string>();
+  const otherDirectAddressHashes = new Set<string>();
+  const otherPhoneVariants = new Set<string>();
+  const otherNameVariants = new Set<string>();
+  const otherAddressVariants = new Set<string>();
+
+  for (const row of remainingRows) {
+    for (const u of collectGuestUids(row)) {
+      remainingUidSet.add(u);
+    }
+    for (const rawId of extractGuestSeatIds(row)) {
+      const cleanRaw = rawId.trim();
+      if (cleanRaw && !cleanRaw.includes('/')) {
+        seatIdsClaimedByOthers.add(cleanRaw);
+      }
+      const normalizedLegacy = parseSeatLabelToId(rawId);
+      if (normalizedLegacy) {
+        seatIdsClaimedByOthers.add(normalizedLegacy);
+      }
+      const normalizedVenue = resolveVenueSeat(rawId);
+      if (normalizedVenue) {
+        seatIdsClaimedByOthers.add(normalizedVenue.canonicalKey);
+      }
+    }
+    for (const h of readRawStringFields(row.raw, ['phoneHash'])) {
+      otherDirectPhoneHashes.add(h);
+    }
+    for (const h of readRawStringFields(row.raw, ['nameHash', 'namaHash'])) {
+      otherDirectNameHashes.add(h);
+    }
+    for (const h of readRawStringFields(row.raw, ['addressHash', 'alamatHash'])) {
+      otherDirectAddressHashes.add(h);
+    }
+    for (const v of collectGuestPhoneVariants(row)) {
+      otherPhoneVariants.add(v);
+    }
+    for (const v of collectGuestNameVariants(row)) {
+      otherNameVariants.add(v);
+    }
+    for (const v of collectGuestAddressVariants(row)) {
+      otherAddressVariants.add(v);
+    }
+  }
+
+  const exclusiveUids = candidateUids.filter((u) => !remainingUidSet.has(u));
+  const exclusiveUidSet = new Set(exclusiveUids);
 
   const db = getTargetFirestore(databaseId);
   const guestDocRef = doc(db, segments[0], ...segments.slice(1), guest.id);
@@ -654,7 +844,37 @@ export async function deleteGuestAndReleaseSeats(
     throw wrapped;
   }
 
-  // 2. Release all bound seats in `seats` collection
+  // 2. Release only seats bound to THIS guest and NOT claimed by any remaining guest
+  const directPhoneHashes = readRawStringFields(guest.raw, ['phoneHash']);
+  const directNameHashes = readRawStringFields(guest.raw, [
+    'nameHash',
+    'namaHash',
+  ]);
+  const directAddressHashes = readRawStringFields(guest.raw, [
+    'addressHash',
+    'alamatHash',
+  ]);
+
+  const safePhoneHashes = await resolveSafeHashIds(
+    directPhoneHashes,
+    otherDirectPhoneHashes,
+    collectGuestPhoneVariants(guest),
+    otherPhoneVariants
+  );
+  const safeNameHashes = await resolveSafeHashIds(
+    directNameHashes,
+    otherDirectNameHashes,
+    collectGuestNameVariants(guest),
+    otherNameVariants
+  );
+  const safeAddressHashes = await resolveSafeHashIds(
+    directAddressHashes,
+    otherDirectAddressHashes,
+    collectGuestAddressVariants(guest),
+    otherAddressVariants
+  );
+  const safePhoneHashSet = new Set(safePhoneHashes);
+
   const seatIdsToDelete = new Set<string>();
   for (const rawId of extractGuestSeatIds(guest)) {
     const cleanRaw = rawId.trim();
@@ -671,14 +891,18 @@ export async function deleteGuestAndReleaseSeats(
     }
   }
 
-  const candidateUidSet = new Set(candidateUids);
   for (const seat of knownOccupiedSeats) {
-    if (seat.uid && candidateUidSet.has(seat.uid)) {
+    const matchesExclusiveUid = Boolean(seat.uid && exclusiveUidSet.has(seat.uid));
+    const matchesExclusivePhoneHash = Boolean(
+      seat.phoneHash && safePhoneHashSet.has(seat.phoneHash)
+    );
+    if (matchesExclusiveUid || matchesExclusivePhoneHash) {
       seatIdsToDelete.add(seat.id);
     }
   }
 
-  for (const uid of candidateUids) {
+  // Only query `seats` by `uid` when that UID is exclusive to the deleted guest
+  for (const uid of exclusiveUids) {
     try {
       const ownedSeatsSnap = await getDocsFromServer(
         query(collection(db, 'seats'), where('uid', '==', uid))
@@ -689,6 +913,11 @@ export async function deleteGuestAndReleaseSeats(
     } catch {
       // Continue with seat IDs extracted from the guest document & live listener
     }
+  }
+
+  // Never delete a seat claimed by any remaining guest
+  for (const claimedSeatId of seatIdsClaimedByOthers) {
+    seatIdsToDelete.delete(claimedSeatId);
   }
 
   let releasedSeatsCount = 0;
@@ -708,37 +937,27 @@ export async function deleteGuestAndReleaseSeats(
     }
   }
 
-  // 3. Delete phone, name & address anti-duplicate locks (`rsvp_phones`, `rsvp_names`, `rsvp_addresses`)
-  const directPhoneHashes =
-    typeof guest.raw.phoneHash === 'string' && guest.raw.phoneHash.trim()
-      ? [guest.raw.phoneHash.trim()]
-      : [];
-  const directNameHashes =
-    typeof guest.raw.nameHash === 'string' && guest.raw.nameHash.trim()
-      ? [guest.raw.nameHash.trim()]
-      : [];
-  const directAddressHashes = [
-    typeof guest.raw.addressHash === 'string' ? guest.raw.addressHash.trim() : '',
-    typeof guest.raw.alamatHash === 'string' ? guest.raw.alamatHash.trim() : '',
-  ].filter(Boolean);
-
+  // 3. Delete phone, name & address anti-duplicate locks strictly for THIS guest
   const phoneRes = await deleteCollectionLockDocsForGuest(
     db,
     'rsvp_phones',
-    directPhoneHashes,
-    candidateUids
+    safePhoneHashes,
+    exclusiveUids,
+    otherDirectPhoneHashes
   );
   const nameRes = await deleteCollectionLockDocsForGuest(
     db,
     'rsvp_names',
-    directNameHashes,
-    candidateUids
+    safeNameHashes,
+    exclusiveUids,
+    otherDirectNameHashes
   );
   const addressRes = await deleteCollectionLockDocsForGuest(
     db,
     'rsvp_addresses',
-    directAddressHashes,
-    candidateUids
+    safeAddressHashes,
+    exclusiveUids,
+    otherDirectAddressHashes
   );
 
   const failedCollections: string[] = [];
