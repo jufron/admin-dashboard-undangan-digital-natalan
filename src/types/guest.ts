@@ -108,3 +108,9 @@ export interface SeatRecord {
   raw?: Record<string, unknown>;
 }
 
+export interface LockRecord {
+  collectionName: 'rsvp_phones' | 'rsvp_names' | 'rsvp_addresses';
+  id: string;
+  uid: string;
+}
+

@@ -2,19 +2,26 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import { onSnapshot } from 'firebase/firestore';
 import {
+  AlertTriangle,
+  Check,
+  Copy,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   Keyboard,
+  Loader2,
   Menu,
   QrCode,
   RefreshCw,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   buildCollectionRef,
   DEFAULT_DATABASE_ID,
   deleteGuestAndReleaseSeats,
+  deleteOrphanLockRecords,
   getAccessToken,
   getTargetFirestore,
   googleSignIn,
@@ -24,6 +31,7 @@ import {
   markGuestCheckIn,
   releaseSeatDocument,
   scanCommonCollections,
+  subscribeLockCollections,
   subscribeSeats,
   TARGET_PROJECT_ID,
   updateGuestSeats,
@@ -41,6 +49,7 @@ import { exportGuestsToExcel } from './lib/export-excel';
 import {
   FirestoreErrorInfo,
   GuestRawDocument,
+  LockRecord,
   NormalizedGuestRow,
   OperationType,
   RsvpCategory,
@@ -125,6 +134,10 @@ function DashboardApp() {
   const [deletingGuestId, setDeletingGuestId] = useState<string | null>(null);
   const [occupiedSeats, setOccupiedSeats] = useState<SeatRecord[]>([]);
   const [seatsError, setSeatsError] = useState<FirestoreErrorInfo | null>(null);
+  const [lockRecords, setLockRecords] = useState<LockRecord[]>([]);
+  const [cleaningLocks, setCleaningLocks] = useState(false);
+  const [lockCleanupError, setLockCleanupError] = useState<string | null>(null);
+  const [copiedLockRule, setCopiedLockRule] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrInitialMode, setQrInitialMode] = useState<'camera' | 'code'>('camera');
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
@@ -219,6 +232,12 @@ function DashboardApp() {
     return () => unsubscribe();
   }, [databaseId, reloadNonce]);
 
+  // Subscribe to rsvp_phones & rsvp_names locks to detect orphaned duplicate locks
+  useEffect(() => {
+    const unsubscribe = subscribeLockCollections(databaseId, setLockRecords);
+    return () => unsubscribe();
+  }, [databaseId, reloadNonce]);
+
   // Analyze schema whenever documents arrive
   const schema = useMemo(() => analyzeSchema(rawDocs), [rawDocs]);
 
@@ -255,6 +274,21 @@ function DashboardApp() {
     () => buildSeatTrackingIndex(normalizedRows, occupiedSeats).stats.occupiedGuestSeats,
     [normalizedRows, occupiedSeats]
   );
+
+  const orphanLocks = useMemo(() => {
+    if (loading || errorInfo || collectionPath.trim() !== 'rsvps') return [];
+    const activeUids = new Set<string>();
+    for (const row of normalizedRows) {
+      activeUids.add(row.id);
+      if (typeof row.raw.uid === 'string' && row.raw.uid.trim()) {
+        activeUids.add(row.raw.uid.trim());
+      }
+      if (typeof row.raw.userId === 'string' && row.raw.userId.trim()) {
+        activeUids.add(row.raw.userId.trim());
+      }
+    }
+    return lockRecords.filter((item) => !item.uid || !activeUids.has(item.uid));
+  }, [loading, errorInfo, collectionPath, normalizedRows, lockRecords]);
 
   const selectedGuest = useMemo(
     () =>
@@ -441,17 +475,46 @@ function DashboardApp() {
     if (editingSeatGuestId === guest.id) {
       setEditingSeatGuestId(null);
     }
-    if (result.seatWarning) {
-      setDeleteWarning(result.seatWarning);
+    if (result.cleanupWarning) {
+      setDeleteWarning(result.cleanupWarning);
     }
-    const seatSuffix =
-      result.releasedSeatsCount > 0
-        ? ` dan ${result.releasedSeatsCount} kursi dilepaskan`
-        : '';
+    const details: string[] = [];
+    if (result.releasedSeatsCount > 0) {
+      details.push(`${result.releasedSeatsCount} kursi`);
+    }
+    if (
+      result.releasedPhoneLocksCount > 0 ||
+      result.releasedNameLocksCount > 0 ||
+      result.releasedAddressLocksCount > 0
+    ) {
+      details.push('kunci duplikat HP, nama & alamat');
+    }
+    const suffix = details.length > 0 ? ` (${details.join(' + ')} ikut dibersihkan)` : '';
     setExportFeedback(
-      `Data tamu ${guest.displayName} benar-benar dihapus dari Firestore${seatSuffix}.`
+      `Data tamu ${guest.displayName} benar-benar dihapus dari Firestore${suffix}.`
     );
     setTimeout(() => setExportFeedback(null), 4000);
+  };
+
+  const handleCleanupOrphanLocks = async () => {
+    if (orphanLocks.length === 0 || cleaningLocks) return;
+    setCleaningLocks(true);
+    setLockCleanupError(null);
+    try {
+      const removed = await deleteOrphanLockRecords(databaseId, orphanLocks);
+      setExportFeedback(
+        `${removed} kunci duplikat yatim (rsvp_phones / rsvp_names / rsvp_addresses) berhasil dihapus dari Firestore.`
+      );
+      setTimeout(() => setExportFeedback(null), 4000);
+    } catch (err) {
+      setLockCleanupError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menghapus kunci duplikat yatim di Firestore.'
+      );
+    } finally {
+      setCleaningLocks(false);
+    }
   };
 
   const handleReleaseOrphanSeat = async (seatDocId: string) => {
@@ -625,6 +688,104 @@ function DashboardApp() {
               >
                 <X className="w-3.5 h-3.5" />
               </button>
+            </div>
+          )}
+
+          {orphanLocks.length > 0 && (
+            <div className="px-4 py-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <span className="font-semibold">
+                      Ditemukan {orphanLocks.length} sisa kunci duplikat di Firestore (
+                      {Array.from(new Set(orphanLocks.map((l) => l.collectionName))).join(
+                        ' & '
+                      )}
+                      )
+                    </span>{' '}
+                    yang data tamunya sudah terhapus dari <span className="font-mono">rsvps</span>. Ini yang membuat pendaftaran ulang dengan nomor HP atau nama yang sama ditolak sebagai duplikat.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCleanupOrphanLocks}
+                  disabled={cleaningLocks}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 self-start sm:self-center"
+                >
+                  {cleaningLocks ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>Bersihkan Kunci Duplikat ({orphanLocks.length})</span>
+                </button>
+              </div>
+
+              {lockCleanupError && (
+                <div className="p-3 bg-white border border-red-200 rounded-lg space-y-2 text-red-800">
+                  <div>{lockCleanupError}</div>
+                  {(lockCleanupError.toLowerCase().includes('permission') ||
+                    lockCleanupError.toLowerCase().includes('insufficient')) && (
+                    <div className="space-y-1.5 text-slate-700">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium">
+                          Tambahkan izin write pada <span className="font-mono">rsvp_phones</span>, <span className="font-mono">rsvp_names</span> &amp; <span className="font-mono">rsvp_addresses</span> di Firestore Rules:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(
+                                `match /rsvp_phones/{hash} {\n  allow read, write: if true;\n}\nmatch /rsvp_names/{hash} {\n  allow read, write: if true;\n}\nmatch /rsvp_addresses/{hash} {\n  allow read, write: if true;\n}`
+                              );
+                              setCopiedLockRule(true);
+                              setTimeout(() => setCopiedLockRule(false), 1800);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 bg-slate-50 border border-slate-200 rounded text-slate-700 hover:text-slate-900"
+                        >
+                          {copiedLockRule ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-700" />
+                              <span>Tersalin</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Salin Rules</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <pre className="p-2 bg-slate-900 text-slate-100 rounded text-[11px] font-mono overflow-x-auto">
+{`match /rsvp_phones/{hash} {
+  allow read, write: if true;
+}
+match /rsvp_names/{hash} {
+  allow read, write: if true;
+}
+match /rsvp_addresses/{hash} {
+  allow read, write: if true;
+}`}
+                      </pre>
+                      <a
+                        href={`https://console.firebase.google.com/project/${TARGET_PROJECT_ID}/firestore/databases/${encodeURIComponent(
+                          databaseId
+                        )}/rules`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-slate-900 hover:underline"
+                      >
+                        <span>Buka Tab Rules di Firebase Console</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

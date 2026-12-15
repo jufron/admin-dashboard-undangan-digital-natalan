@@ -84,6 +84,15 @@ service cloud.firestore {
     match /seats/{seatId} {
       allow read, write: if true;
     }
+    match /rsvp_phones/{hash} {
+      allow read, write: if true;
+    }
+    match /rsvp_names/{hash} {
+      allow read, write: if true;
+    }
+    match /rsvp_addresses/{hash} {
+      allow read, write: if true;
+    }
   }
 }`;
 
@@ -128,7 +137,7 @@ service cloud.firestore {
 
         <div className="p-5 space-y-4">
           <p className="text-sm text-slate-600 leading-relaxed">
-            Anda yakin ingin menghapus data tamu berikut dari Firestore? Kursi yang terikat pada tamu ini juga akan ikut dilepaskan agar bisa dipilih tamu lain.
+            Anda yakin ingin menghapus data tamu berikut secara permanen? Dokumen tamu, kursi terkait (<span className="font-mono text-xs">seats</span>), serta kunci anti-duplikat nomor HP (<span className="font-mono text-xs">rsvp_phones</span>), nama (<span className="font-mono text-xs">rsvp_names</span>), dan alamat (<span className="font-mono text-xs">rsvp_addresses</span>) akan ikut dihapus agar data tidak menumpuk dan bisa didaftarkan ulang.
           </p>
 
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5 text-xs">

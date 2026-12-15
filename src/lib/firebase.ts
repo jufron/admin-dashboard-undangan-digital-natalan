@@ -30,6 +30,7 @@ import {
   DatabaseDiagnostic,
   DiscoveredCollection,
   FirestoreErrorInfo,
+  LockRecord,
   NormalizedGuestRow,
   OperationType,
   SeatRecord,
@@ -553,7 +554,59 @@ export async function updateGuestSeats(
 export interface DeleteGuestResult {
   deletedGuest: boolean;
   releasedSeatsCount: number;
-  seatWarning?: string;
+  releasedPhoneLocksCount: number;
+  releasedNameLocksCount: number;
+  releasedAddressLocksCount: number;
+  cleanupWarning?: string;
+}
+
+async function deleteCollectionLockDocsForGuest(
+  db: Firestore,
+  lockCollectionName: 'rsvp_phones' | 'rsvp_names' | 'rsvp_addresses',
+  directHashIds: string[],
+  candidateUids: string[]
+): Promise<{ deletedCount: number; permissionDenied: boolean; errorMsg?: string }> {
+  const docIds = new Set<string>(directHashIds.filter(Boolean));
+
+  for (const uid of candidateUids) {
+    try {
+      const snap = await getDocsFromServer(
+        query(collection(db, lockCollectionName), where('uid', '==', uid))
+      );
+      for (const d of snap.docs) {
+        docIds.add(d.id);
+      }
+    } catch {
+      // Fall back to direct hash IDs if querying is restricted
+    }
+  }
+
+  let deletedCount = 0;
+  let permissionDenied = false;
+  let errorMsg: string | undefined;
+
+  for (const docId of docIds) {
+    try {
+      const ref = doc(db, lockCollectionName, docId);
+      await deleteDoc(ref);
+      deletedCount += 1;
+    } catch (error) {
+      const info = handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `${lockCollectionName}/${docId}`
+      );
+      errorMsg = info.error;
+      if (
+        info.error.toLowerCase().includes('permission') ||
+        info.error.toLowerCase().includes('insufficient')
+      ) {
+        permissionDenied = true;
+      }
+    }
+  }
+
+  return { deletedCount, permissionDenied, errorMsg };
 }
 
 export async function deleteGuestAndReleaseSeats(
@@ -585,7 +638,7 @@ export async function deleteGuestAndReleaseSeats(
   const db = getTargetFirestore(databaseId);
   const guestDocRef = doc(db, segments[0], ...segments.slice(1), guest.id);
 
-  // 1. Delete the primary guest document directly (not coupled in a batch with seats)
+  // 1. Delete the primary guest document directly (not coupled in a batch)
   try {
     await deleteDoc(guestDocRef);
     const verifySnap = await getDocFromServer(guestDocRef);
@@ -638,12 +691,8 @@ export async function deleteGuestAndReleaseSeats(
     }
   }
 
-  if (seatIdsToDelete.size === 0) {
-    return { deletedGuest: true, releasedSeatsCount: 0 };
-  }
-
   let releasedSeatsCount = 0;
-  let seatPermissionError: string | null = null;
+  let seatErrorMsg: string | null = null;
 
   for (const seatId of seatIdsToDelete) {
     try {
@@ -655,23 +704,170 @@ export async function deleteGuestAndReleaseSeats(
         OperationType.DELETE,
         `seats/${seatId}`
       );
-      seatPermissionError = info.error;
+      seatErrorMsg = info.error;
     }
   }
 
-  if (seatPermissionError) {
-    const isPerm =
-      seatPermissionError.toLowerCase().includes('permission') ||
-      seatPermissionError.toLowerCase().includes('insufficient');
-    return {
-      deletedGuest: true,
-      releasedSeatsCount,
-      seatWarning: isPerm
-        ? `Data tamu "${guest.displayName}" sudah terhapus di "${fullPath}", tetapi pelepasan kursi di koleksi "seats" ditolak (PERMISSION_DENIED). Pastikan Rules untuk match /seats/{seatId} mengizinkan "allow read, write: if true;".`
-        : `Data tamu "${guest.displayName}" sudah terhapus di "${fullPath}", tetapi sebagian kursi gagal dilepas (${seatPermissionError}).`,
+  // 3. Delete phone, name & address anti-duplicate locks (`rsvp_phones`, `rsvp_names`, `rsvp_addresses`)
+  const directPhoneHashes =
+    typeof guest.raw.phoneHash === 'string' && guest.raw.phoneHash.trim()
+      ? [guest.raw.phoneHash.trim()]
+      : [];
+  const directNameHashes =
+    typeof guest.raw.nameHash === 'string' && guest.raw.nameHash.trim()
+      ? [guest.raw.nameHash.trim()]
+      : [];
+  const directAddressHashes = [
+    typeof guest.raw.addressHash === 'string' ? guest.raw.addressHash.trim() : '',
+    typeof guest.raw.alamatHash === 'string' ? guest.raw.alamatHash.trim() : '',
+  ].filter(Boolean);
+
+  const phoneRes = await deleteCollectionLockDocsForGuest(
+    db,
+    'rsvp_phones',
+    directPhoneHashes,
+    candidateUids
+  );
+  const nameRes = await deleteCollectionLockDocsForGuest(
+    db,
+    'rsvp_names',
+    directNameHashes,
+    candidateUids
+  );
+  const addressRes = await deleteCollectionLockDocsForGuest(
+    db,
+    'rsvp_addresses',
+    directAddressHashes,
+    candidateUids
+  );
+
+  const failedCollections: string[] = [];
+  if (seatErrorMsg) failedCollections.push('seats');
+  if (phoneRes.errorMsg) failedCollections.push('rsvp_phones');
+  if (nameRes.errorMsg) failedCollections.push('rsvp_names');
+  if (addressRes.errorMsg) failedCollections.push('rsvp_addresses');
+
+  const cleanupWarning =
+    failedCollections.length > 0
+      ? `Data tamu "${guest.displayName}" sudah terhapus dari "${fullPath}", tetapi penghapusan pada koleksi (${failedCollections.join(', ')}) ditolak Firestore Rules. Tambahkan "allow read, write: if true;" untuk koleksi tersebut agar input ulang dengan data yang sama tidak dianggap duplikat.`
+      : undefined;
+
+  return {
+    deletedGuest: true,
+    releasedSeatsCount,
+    releasedPhoneLocksCount: phoneRes.deletedCount,
+    releasedNameLocksCount: nameRes.deletedCount,
+    releasedAddressLocksCount: addressRes.deletedCount,
+    cleanupWarning,
+  };
+}
+
+export function subscribeLockCollections(
+  databaseId: string,
+  onLocks: (locks: LockRecord[]) => void
+): () => void {
+  try {
+    const db = getTargetFirestore(databaseId);
+    let phoneLocks: LockRecord[] = [];
+    let nameLocks: LockRecord[] = [];
+    let addressLocks: LockRecord[] = [];
+
+    const emit = () => onLocks([...phoneLocks, ...nameLocks, ...addressLocks]);
+
+    const unsubPhones = onSnapshot(
+      collection(db, 'rsvp_phones'),
+      (snap) => {
+        phoneLocks = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            collectionName: 'rsvp_phones',
+            id: d.id,
+            uid: typeof data.uid === 'string' ? data.uid.trim() : '',
+          };
+        });
+        emit();
+      },
+      () => {
+        phoneLocks = [];
+        emit();
+      }
+    );
+
+    const unsubNames = onSnapshot(
+      collection(db, 'rsvp_names'),
+      (snap) => {
+        nameLocks = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            collectionName: 'rsvp_names',
+            id: d.id,
+            uid: typeof data.uid === 'string' ? data.uid.trim() : '',
+          };
+        });
+        emit();
+      },
+      () => {
+        nameLocks = [];
+        emit();
+      }
+    );
+
+    const unsubAddresses = onSnapshot(
+      collection(db, 'rsvp_addresses'),
+      (snap) => {
+        addressLocks = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            collectionName: 'rsvp_addresses',
+            id: d.id,
+            uid: typeof data.uid === 'string' ? data.uid.trim() : '',
+          };
+        });
+        emit();
+      },
+      () => {
+        addressLocks = [];
+        emit();
+      }
+    );
+
+    return () => {
+      unsubPhones();
+      unsubNames();
+      unsubAddresses();
     };
+  } catch {
+    return () => {};
+  }
+}
+
+export async function deleteOrphanLockRecords(
+  databaseId: string,
+  locks: LockRecord[]
+): Promise<number> {
+  const db = getTargetFirestore(databaseId);
+  let deleted = 0;
+
+  for (const item of locks) {
+    const fullPath = `${item.collectionName}/${item.id}`;
+    try {
+      const ref = doc(db, item.collectionName, item.id);
+      await deleteDoc(ref);
+      const checkSnap = await getDocFromServer(ref);
+      if (checkSnap.exists()) {
+        throw new Error(
+          `Dokumen "${fullPath}" masih ada di server Firestore. Pastikan Firestore Rules mengizinkan "allow read, write: if true;" pada koleksi ${item.collectionName}.`
+        );
+      }
+      deleted += 1;
+    } catch (error) {
+      const info = handleFirestoreError(error, OperationType.DELETE, fullPath);
+      const wrapped = new Error(info.error);
+      (wrapped as Error & { firestoreInfo?: FirestoreErrorInfo }).firestoreInfo = info;
+      throw wrapped;
+    }
   }
 
-  return { deletedGuest: true, releasedSeatsCount };
+  return deleted;
 }
 
