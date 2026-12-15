@@ -9,11 +9,11 @@ import {
 import {
   collection,
   CollectionReference,
+  deleteDoc,
   doc,
   DocumentData,
   Firestore,
   getDocFromServer,
-  getDocs,
   getDocsFromServer,
   getFirestore,
   limit,
@@ -34,7 +34,11 @@ import {
   OperationType,
   SeatRecord,
 } from '../types/guest';
-import { extractGuestSeatIds, parseSeatId } from './guest-details';
+import {
+  extractGuestSeatIds,
+  parseSeatId,
+  parseSeatLabelToId,
+} from './guest-details';
 
 // 1. Primary Firebase App for Google Workspace OAuth (Google Sheets Export)
 const oauthApp: FirebaseApp = getApps().length
@@ -463,11 +467,18 @@ export async function updateGuestSeats(
   }
 }
 
+export interface DeleteGuestResult {
+  deletedGuest: boolean;
+  releasedSeatsCount: number;
+  seatWarning?: string;
+}
+
 export async function deleteGuestAndReleaseSeats(
   databaseId: string,
   collectionPath: string,
-  guest: NormalizedGuestRow
-): Promise<void> {
+  guest: NormalizedGuestRow,
+  knownOccupiedSeats: SeatRecord[] = []
+): Promise<DeleteGuestResult> {
   const segments = collectionPath
     .split('/')
     .map((s) => s.trim())
@@ -478,45 +489,98 @@ export async function deleteGuestAndReleaseSeats(
   }
 
   const fullPath = `${segments.join('/')}/${guest.id}`;
-  const guestUid =
-    typeof guest.raw.uid === 'string' && guest.raw.uid.trim()
-      ? guest.raw.uid.trim()
-      : guest.id;
+  const candidateUids = Array.from(
+    new Set(
+      [
+        guest.id,
+        typeof guest.raw.uid === 'string' ? guest.raw.uid.trim() : '',
+        typeof guest.raw.userId === 'string' ? guest.raw.userId.trim() : '',
+      ].filter(Boolean)
+    )
+  );
 
+  const db = getTargetFirestore(databaseId);
+  const guestDocRef = doc(db, segments[0], ...segments.slice(1), guest.id);
+
+  // 1. Delete the primary guest document directly (not coupled in a batch with seats)
   try {
-    const db = getTargetFirestore(databaseId);
-    const batch = writeBatch(db);
-
-    const guestDocRef = doc(db, segments[0], ...segments.slice(1), guest.id);
-    batch.delete(guestDocRef);
-
-    if (segments.length === 1 && segments[0] === 'rsvps') {
-      const seatIdsToDelete = new Set<string>(
-        extractGuestSeatIds(guest).filter((id) => Boolean(parseSeatId(id)))
+    await deleteDoc(guestDocRef);
+    const verifySnap = await getDocFromServer(guestDocRef);
+    if (verifySnap.exists()) {
+      throw new Error(
+        `Dokumen "${fullPath}" masih ada di server Firestore setelah penghapusan. Pastikan Firestore Rules mengizinkan "allow delete: if true;".`
       );
-
-      try {
-        const ownedSeatsSnap = await getDocs(
-          query(collection(db, 'seats'), where('uid', '==', guestUid))
-        );
-        for (const d of ownedSeatsSnap.docs) {
-          seatIdsToDelete.add(d.id);
-        }
-      } catch {
-        // Fallback to kursiIds if querying seats is restricted
-      }
-
-      for (const seatId of seatIdsToDelete) {
-        batch.delete(doc(db, 'seats', seatId));
-      }
     }
-
-    await batch.commit();
   } catch (error) {
     const info = handleFirestoreError(error, OperationType.DELETE, fullPath);
     const wrapped = new Error(info.error);
     (wrapped as Error & { firestoreInfo?: FirestoreErrorInfo }).firestoreInfo = info;
     throw wrapped;
   }
+
+  // 2. Release all bound seats in `seats` collection
+  const seatIdsToDelete = new Set<string>();
+  for (const rawId of extractGuestSeatIds(guest)) {
+    const normalized = parseSeatLabelToId(rawId);
+    if (normalized) {
+      seatIdsToDelete.add(normalized);
+    }
+  }
+
+  const candidateUidSet = new Set(candidateUids);
+  for (const seat of knownOccupiedSeats) {
+    if (seat.uid && candidateUidSet.has(seat.uid)) {
+      seatIdsToDelete.add(seat.id);
+    }
+  }
+
+  for (const uid of candidateUids) {
+    try {
+      const ownedSeatsSnap = await getDocsFromServer(
+        query(collection(db, 'seats'), where('uid', '==', uid))
+      );
+      for (const d of ownedSeatsSnap.docs) {
+        seatIdsToDelete.add(d.id);
+      }
+    } catch {
+      // Continue with seat IDs extracted from the guest document & live listener
+    }
+  }
+
+  if (seatIdsToDelete.size === 0) {
+    return { deletedGuest: true, releasedSeatsCount: 0 };
+  }
+
+  let releasedSeatsCount = 0;
+  let seatPermissionError: string | null = null;
+
+  for (const seatId of seatIdsToDelete) {
+    try {
+      await deleteDoc(doc(db, 'seats', seatId));
+      releasedSeatsCount += 1;
+    } catch (error) {
+      const info = handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `seats/${seatId}`
+      );
+      seatPermissionError = info.error;
+    }
+  }
+
+  if (seatPermissionError) {
+    const isPerm =
+      seatPermissionError.toLowerCase().includes('permission') ||
+      seatPermissionError.toLowerCase().includes('insufficient');
+    return {
+      deletedGuest: true,
+      releasedSeatsCount,
+      seatWarning: isPerm
+        ? `Data tamu "${guest.displayName}" sudah terhapus di "${fullPath}", tetapi pelepasan kursi di koleksi "seats" ditolak (PERMISSION_DENIED). Pastikan Rules untuk match /seats/{seatId} mengizinkan "allow read, write: if true;".`
+        : `Data tamu "${guest.displayName}" sudah terhapus di "${fullPath}", tetapi sebagian kursi gagal dilepas (${seatPermissionError}).`,
+    };
+  }
+
+  return { deletedGuest: true, releasedSeatsCount };
 }
 

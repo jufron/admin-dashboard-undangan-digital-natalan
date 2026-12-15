@@ -188,12 +188,19 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
     errorMsg?.toLowerCase().includes('permission') ||
     errorMsg?.toLowerCase().includes('insufficient');
 
-  const rootCol = collectionPath.split('/').filter(Boolean)[0] || 'rsvps';
+  const cleanSegments = collectionPath.split('/').filter(Boolean);
+  const collectionMatchPattern =
+    cleanSegments.length > 1
+      ? cleanSegments
+          .map((seg, i) => (i % 2 === 0 ? seg : `{doc${i}}`))
+          .join('/') + '/{docId}'
+      : `${cleanSegments[0] || 'rsvps'}/{docId}`;
+
   const rulesSnippet = `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /${rootCol}/{docId} {
-      allow read, update, delete: if true;
+    match /${collectionMatchPattern} {
+      allow read, write: if true;
     }
     match /seats/{seatId} {
       allow read, write: if true;

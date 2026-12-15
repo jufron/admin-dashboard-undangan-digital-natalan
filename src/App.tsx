@@ -124,6 +124,7 @@ function DashboardApp() {
   const [qrInitialMode, setQrInitialMode] = useState<'camera' | 'code'>('camera');
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [deleteWarning, setDeleteWarning] = useState<string | null>(null);
 
   // Google Sheets OAuth state (token strictly in memory)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
@@ -407,17 +408,30 @@ function DashboardApp() {
   };
 
   const handleConfirmDeleteGuest = async (guest: NormalizedGuestRow) => {
-    await deleteGuestAndReleaseSeats(databaseId, collectionPath, guest);
+    setDeleteWarning(null);
+    const result = await deleteGuestAndReleaseSeats(
+      databaseId,
+      collectionPath,
+      guest,
+      occupiedSeats
+    );
     if (selectedGuestId === guest.id) {
       setSelectedGuestId(null);
     }
     if (editingSeatGuestId === guest.id) {
       setEditingSeatGuestId(null);
     }
+    if (result.seatWarning) {
+      setDeleteWarning(result.seatWarning);
+    }
+    const seatSuffix =
+      result.releasedSeatsCount > 0
+        ? ` dan ${result.releasedSeatsCount} kursi dilepaskan`
+        : '';
     setExportFeedback(
-      `Data tamu ${guest.displayName} berhasil dihapus dan kursinya dilepaskan.`
+      `Data tamu ${guest.displayName} benar-benar dihapus dari Firestore${seatSuffix}.`
     );
-    setTimeout(() => setExportFeedback(null), 3500);
+    setTimeout(() => setExportFeedback(null), 4000);
   };
 
   const handleExportExcel = () => {
@@ -562,6 +576,20 @@ function DashboardApp() {
                 onClick={() => setExportFeedback(null)}
                 className="text-emerald-700 hover:text-emerald-900"
                 aria-label="Tutup notifikasi"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {deleteWarning && (
+            <div className="px-4 py-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start justify-between gap-3">
+              <span className="leading-relaxed">{deleteWarning}</span>
+              <button
+                type="button"
+                onClick={() => setDeleteWarning(null)}
+                className="text-amber-700 hover:text-amber-950 shrink-0 mt-0.5"
+                aria-label="Tutup peringatan"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

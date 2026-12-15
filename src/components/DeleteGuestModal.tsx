@@ -67,12 +67,19 @@ export const DeleteGuestModal: React.FC<DeleteGuestModalProps> = ({
     errorMsg?.toLowerCase().includes('permission') ||
     errorMsg?.toLowerCase().includes('insufficient');
 
-  const rootCol = collectionPath.split('/').filter(Boolean)[0] || 'rsvps';
+  const cleanSegments = collectionPath.split('/').filter(Boolean);
+  const collectionMatchPattern =
+    cleanSegments.length > 1
+      ? cleanSegments
+          .map((seg, i) => (i % 2 === 0 ? seg : `{doc${i}}`))
+          .join('/') + '/{docId}'
+      : `${cleanSegments[0] || 'rsvps'}/{docId}`;
+
   const rulesSnippet = `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /${rootCol}/{docId} {
-      allow read, update, delete: if true;
+    match /${collectionMatchPattern} {
+      allow read, write: if true;
     }
     match /seats/{seatId} {
       allow read, write: if true;
@@ -130,6 +137,9 @@ service cloud.firestore {
             </div>
             <div className="font-mono text-slate-500">
               Kode {codeMeta.digits6} ({codeMeta.prefix6}) · {guest.paxCount} pax
+            </div>
+            <div className="font-mono text-[11px] text-slate-400 break-all">
+              Dokumen: {collectionPath}/{guest.id}
             </div>
             {partySeats.seats.length > 0 && (
               <div className="text-slate-700 pt-1">
