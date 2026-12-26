@@ -20,6 +20,7 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -369,11 +370,17 @@ export function subscribeSeats(
           const data = d.data() as Record<string, unknown>;
           const parsed = parseSeatId(d.id);
           const rawBlock = data.block ?? data.blok;
+          const rawSideStr =
+            typeof data.side === 'string' ? data.side.trim().toLowerCase() : '';
+          const dSideMatch = rawSideStr.match(/^d([1-4])$/);
+          const dIdMatch = d.id.toUpperCase().match(/^[BD]([1-4])-/);
           let block: 1 | 2 | 3 | 4 | undefined;
           if (rawBlock === 1 || rawBlock === '1' || rawBlock === 'Blok 1') block = 1;
           else if (rawBlock === 2 || rawBlock === '2' || rawBlock === 'Blok 2') block = 2;
           else if (rawBlock === 3 || rawBlock === '3' || rawBlock === 'Blok 3') block = 3;
           else if (rawBlock === 4 || rawBlock === '4' || rawBlock === 'Blok 4') block = 4;
+          else if (dSideMatch) block = Number(dSideMatch[1]) as 1 | 2 | 3 | 4;
+          else if (dIdMatch) block = Number(dIdMatch[1]) as 1 | 2 | 3 | 4;
 
           const side =
             data.side === 'kiri' || data.side === 'kanan'
@@ -456,6 +463,9 @@ export async function releaseSeatDocument(
   }
 }
 
+export const MAX_SEATS_PER_GUEST = 3;
+export const MAX_COMPANIONS_PER_GUEST = 2;
+
 export async function updateGuestSeats(
   databaseId: string,
   collectionPath: string,
@@ -480,40 +490,145 @@ export async function updateGuestSeats(
   const phoneHash =
     typeof guest.raw.phoneHash === 'string' ? guest.raw.phoneHash : '';
 
+  const canonicalKeyFor = (rawId: string): string => {
+    const resolved = resolveVenueSeat(rawId);
+    return resolved ? resolved.canonicalKey : rawId.trim();
+  };
+
   try {
     const db = getTargetFirestore(databaseId);
     const batch = writeBatch(db);
     const guestDocRef = doc(db, segments[0], ...segments.slice(1), guest.id);
 
+    const prevRawIds = Array.from(
+      new Set(extractGuestSeatIds(guest).map((id) => id.trim()).filter(Boolean))
+    );
+    const prevByCanonical = new Map<string, string[]>();
+    for (const oldId of prevRawIds) {
+      const ck = canonicalKeyFor(oldId);
+      if (!prevByCanonical.has(ck)) prevByCanonical.set(ck, []);
+      prevByCanonical.get(ck)!.push(oldId);
+    }
+
+    // Preserve an existing raw ID (e.g. D2-07-05) when keeping the same position
+    // to prevent creating duplicate B+D entries in rsvps or seats.
+    const finalSeatIds: string[] = [];
+    const finalSeatLabels: string[] = [];
+    const seenCanonicalNext = new Set<string>();
+
+    nextSeatIds.forEach((id, idx) => {
+      const cleanId = id.trim();
+      if (!cleanId) return;
+      const ck = canonicalKeyFor(cleanId);
+      if (seenCanonicalNext.has(ck)) return;
+      seenCanonicalNext.add(ck);
+
+      const existingSamePos = prevByCanonical.get(ck);
+      if (existingSamePos && existingSamePos.length > 0) {
+        // Prefer D-prefix if both D and B exist for this guest's kept seat
+        const preferred =
+          existingSamePos.find((x) => /^D[1-4]-/i.test(x)) ?? existingSamePos[0];
+        finalSeatIds.push(preferred);
+      } else {
+        finalSeatIds.push(cleanId);
+      }
+      finalSeatLabels.push(nextSeatLabels[idx] || cleanId);
+    });
+
     batch.update(guestDocRef, {
-      kursiIds: nextSeatIds,
-      kursiLabels: nextSeatLabels,
+      kursiIds: finalSeatIds,
+      kursiLabels: finalSeatLabels,
     });
 
     // Keep the shared `seats` collection synchronized when working with rsvps
     if (segments.length === 1 && segments[0] === 'rsvps') {
-      const prevIds = new Set(extractGuestSeatIds(guest));
-      const nextSet = new Set(nextSeatIds);
+      const keptRawIds = new Set(finalSeatIds);
+      const guestUids = new Set([guest.id, guestUid]);
 
-      for (const oldId of prevIds) {
-        if (!nextSet.has(oldId)) {
+      // Delete any removed seat docs (and duplicate variants for kept seats)
+      // ONLY if that seat doc belongs to this guest (never touch another guest's seat).
+      const candidateDeleteIds = new Set<string>();
+      for (const oldId of prevRawIds) {
+        if (!keptRawIds.has(oldId)) {
           const parsedLegacy = parseSeatId(oldId);
           const parsedVenue = resolveVenueSeat(oldId);
           if (parsedLegacy || parsedVenue) {
-            batch.delete(doc(db, 'seats', oldId));
+            candidateDeleteIds.add(oldId);
           }
-          if (parsedVenue && parsedVenue.canonicalKey !== oldId) {
-            batch.delete(doc(db, 'seats', parsedVenue.canonicalKey));
+          if (parsedVenue && !parsedVenue.isLegacyMapped) {
+            const bKey = parsedVenue.canonicalKey;
+            const dKey = `D${parsedVenue.block}-${String(
+              parsedVenue.row
+            ).padStart(2, '0')}-${String(parsedVenue.col).padStart(2, '0')}`;
+            if (!keptRawIds.has(bKey)) candidateDeleteIds.add(bKey);
+            if (!keptRawIds.has(dKey)) candidateDeleteIds.add(dKey);
           }
         }
       }
 
-      for (const newId of nextSeatIds) {
-        if (prevIds.has(newId)) continue;
+      const explicitPrevSet = new Set(prevRawIds);
+      for (const delId of candidateDeleteIds) {
+        const seatRef = doc(db, 'seats', delId);
+        try {
+          const snap = await getDocFromServer(seatRef);
+          if (!snap.exists()) continue;
+          const ownerUid =
+            typeof snap.data().uid === 'string' ? snap.data().uid.trim() : '';
+          if (!ownerUid || guestUids.has(ownerUid)) {
+            batch.delete(seatRef);
+          }
+        } catch {
+          if (explicitPrevSet.has(delId)) {
+            batch.delete(seatRef);
+          }
+        }
+      }
+
+      const effectiveMaxSeats = Math.max(
+        MAX_SEATS_PER_GUEST,
+        prevByCanonical.size
+      );
+      if (finalSeatIds.length > effectiveMaxSeats) {
+        throw new Error(
+          `Maksimal ${MAX_SEATS_PER_GUEST} kursi per tamu. Kurangi jumlah kursi yang dipilih sebelum menyimpan.`
+        );
+      }
+
+      // Create `seats` docs only for newly added positions (check both B and D doc IDs first)
+      for (const newId of finalSeatIds) {
+        const ck = canonicalKeyFor(newId);
+        if (prevByCanonical.has(ck)) continue;
         const parsedVenue = resolveVenueSeat(newId);
         const parsedLegacy = parseSeatId(newId);
         if (parsedVenue && !parsedVenue.isLegacyMapped) {
-          batch.set(doc(db, 'seats', parsedVenue.canonicalKey), {
+          const bKey = parsedVenue.canonicalKey;
+          const dKey = `D${parsedVenue.block}-${String(
+            parsedVenue.row
+          ).padStart(2, '0')}-${String(parsedVenue.col).padStart(2, '0')}`;
+          for (const checkId of [bKey, dKey]) {
+            try {
+              const existingSnap = await getDocFromServer(doc(db, 'seats', checkId));
+              if (existingSnap.exists()) {
+                const ownerUid =
+                  typeof existingSnap.data().uid === 'string'
+                    ? existingSnap.data().uid.trim()
+                    : '';
+                if (ownerUid && !guestUids.has(ownerUid)) {
+                  throw new Error(
+                    `Kursi "${checkId}" sudah digunakan tamu lain di koleksi seats. Pilih kursi lain.`
+                  );
+                }
+              }
+            } catch (err) {
+              if (
+                err instanceof Error &&
+                err.message.includes('sudah digunakan tamu lain')
+              ) {
+                throw err;
+              }
+            }
+          }
+          batch.set(doc(db, 'seats', bKey), {
             uid: guestUid,
             block: parsedVenue.block,
             side: parsedVenue.block <= 2 ? 'kiri' : 'kanan',
@@ -800,6 +915,14 @@ export async function deleteGuestAndReleaseSeats(
       const normalizedVenue = resolveVenueSeat(rawId);
       if (normalizedVenue) {
         seatIdsClaimedByOthers.add(normalizedVenue.canonicalKey);
+        if (!normalizedVenue.isLegacyMapped) {
+          seatIdsClaimedByOthers.add(
+            `D${normalizedVenue.block}-${String(normalizedVenue.row).padStart(
+              2,
+              '0'
+            )}-${String(normalizedVenue.col).padStart(2, '0')}`
+          );
+        }
       }
     }
     for (const h of readRawStringFields(row.raw, ['phoneHash'])) {
@@ -1089,4 +1212,364 @@ export async function deleteOrphanLockRecords(
 
   return deleted;
 }
+
+export interface CreateGuestInput {
+  namaLengkap: string;
+  kategoriTamu: 'reguler' | 'vip' | 'panitia';
+  sumberUndangan: string;
+  nomorHp: string;
+  googleEmail: string;
+  alamat: string;
+  namaPendamping: string[];
+  seatIds: string[];
+  seatLabels: string[];
+  writeDuplicateLocks: boolean;
+}
+
+export interface CreateGuestResult {
+  docId: string;
+  savedSeatsCount: number;
+  savedLocksCount: number;
+  warning?: string;
+}
+
+export function normalizeCanonicalPhone(rawPhone: string): string {
+  const digits = rawPhone.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) {
+    return `62${digits.slice(1)}`;
+  }
+  if (digits.startsWith('8')) {
+    return `62${digits}`;
+  }
+  return digits;
+}
+
+/**
+ * Strictly creates a NEW guest document with a freshly generated unique ID.
+ * Existing documents in `rsvps`, `seats`, `rsvp_phones`, `rsvp_names`, and
+ * `rsvp_addresses` are NEVER modified, overwritten, or deleted.
+ */
+export async function createGuestRecord(
+  databaseId: string,
+  collectionPath: string,
+  input: CreateGuestInput,
+  allRows: NormalizedGuestRow[] = []
+): Promise<CreateGuestResult> {
+  const segments = collectionPath
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (segments.length === 0 || segments.length % 2 === 0) {
+    throw new Error(
+      `Path koleksi "${collectionPath}" tidak valid untuk menambah data tamu.`
+    );
+  }
+
+  const namaLengkap = input.namaLengkap.trim();
+  if (!namaLengkap) {
+    throw new Error('Nama lengkap wajib diisi.');
+  }
+
+  const nomorHp = input.nomorHp.trim();
+  const nomorHpKanonik = normalizeCanonicalPhone(nomorHp);
+  const googleEmail = input.googleEmail.trim();
+  const alamat = input.alamat.trim();
+  const sumberUndangan = input.sumberUndangan.trim() || 'Teman';
+  const namaPendamping = input.namaPendamping
+    .map((n) => n.trim())
+    .filter(Boolean);
+  if (namaPendamping.length > MAX_COMPANIONS_PER_GUEST) {
+    throw new Error(
+      `Maksimal ${MAX_COMPANIONS_PER_GUEST} pendamping (total ${MAX_SEATS_PER_GUEST} orang per pendaftaran).`
+    );
+  }
+  const jumlahPeserta = 1 + namaPendamping.length;
+
+  const cleanSeatIds = Array.from(
+    new Set(input.seatIds.map((s) => s.trim()).filter(Boolean))
+  );
+  if (cleanSeatIds.length > MAX_SEATS_PER_GUEST) {
+    throw new Error(
+      `Maksimal ${MAX_SEATS_PER_GUEST} kursi per pendaftaran.`
+    );
+  }
+  const cleanSeatLabels = cleanSeatIds.map((id, idx) => {
+    const provided = input.seatLabels[idx]?.trim();
+    if (provided) return provided;
+    const resolved = resolveVenueSeat(id);
+    if (resolved) {
+      return formatVenueSlotLabel(resolved.block, resolved.row, resolved.col);
+    }
+    return id;
+  });
+
+  // Safety check in memory: reject if any selected seat is already claimed by another existing guest
+  const claimedSeatOwners = new Map<string, string>();
+  for (const row of allRows) {
+    for (const existingId of extractGuestSeatIds(row)) {
+      const clean = existingId.trim();
+      if (clean) claimedSeatOwners.set(clean, row.displayName);
+      const resolved = resolveVenueSeat(clean);
+      if (resolved) claimedSeatOwners.set(resolved.canonicalKey, row.displayName);
+    }
+  }
+  for (const seatId of cleanSeatIds) {
+    const resolved = resolveVenueSeat(seatId);
+    const conflictOwner =
+      claimedSeatOwners.get(seatId) ??
+      (resolved ? claimedSeatOwners.get(resolved.canonicalKey) : undefined);
+    if (conflictOwner) {
+      throw new Error(
+        `Kursi "${seatId}" sudah digunakan oleh "${conflictOwner}". Pilih kursi lain agar data yang ada tidak tertimpa.`
+      );
+    }
+  }
+
+  const db = getTargetFirestore(databaseId);
+  const colRef = buildCollectionRef(db, collectionPath);
+  // Generate a brand-new unique document ID guaranteed not to collide
+  const newDocRef = doc(colRef);
+  const newDocId = newDocRef.id;
+  const fullPath = `${segments.join('/')}/${newDocId}`;
+
+  // Extra server-side verification that the generated doc ID and selected seats do not exist yet
+  try {
+    const existingDocSnap = await getDocFromServer(newDocRef);
+    if (existingDocSnap.exists()) {
+      throw new Error(
+        `ID dokumen "${newDocId}" sudah ada di server. Silakan coba simpan ulang.`
+      );
+    }
+  } catch (error) {
+    const info = handleFirestoreError(error, OperationType.GET, fullPath);
+    if (error instanceof Error && error.message.includes('sudah ada di server')) {
+      throw error;
+    }
+    // If read is disallowed only for non-existent docs, continue safely only if not permission denied
+    if (
+      info.error.toLowerCase().includes('permission') ||
+      info.error.toLowerCase().includes('insufficient')
+    ) {
+      const wrapped = new Error(info.error);
+      (wrapped as Error & { firestoreInfo?: FirestoreErrorInfo }).firestoreInfo =
+        info;
+      throw wrapped;
+    }
+  }
+
+  const isRsvpsCollection = segments.length === 1 && segments[0] === 'rsvps';
+  if (isRsvpsCollection && cleanSeatIds.length > 0) {
+    for (const seatId of cleanSeatIds) {
+      const resolved = resolveVenueSeat(seatId);
+      const seatDocIdsToCheck = new Set<string>([seatId]);
+      if (resolved && !resolved.isLegacyMapped) {
+        seatDocIdsToCheck.add(resolved.canonicalKey);
+        seatDocIdsToCheck.add(
+          `D${resolved.block}-${String(resolved.row).padStart(2, '0')}-${String(
+            resolved.col
+          ).padStart(2, '0')}`
+        );
+      }
+      for (const checkId of seatDocIdsToCheck) {
+        try {
+          const seatSnap = await getDocFromServer(doc(db, 'seats', checkId));
+          if (seatSnap.exists()) {
+            throw new Error(
+              `Kursi "${checkId}" sudah tercatat di koleksi seats Firestore. Pilih kursi lain agar data asli tidak tertimpa.`
+            );
+          }
+        } catch (err) {
+          if (
+            err instanceof Error &&
+            err.message.includes('sudah tercatat di koleksi seats')
+          ) {
+            throw err;
+          }
+          // Ignore read restriction on seats check; write step below will report rules errors
+        }
+      }
+    }
+  }
+
+  // Compute SHA-256 hashes matching the live rsvps document structure
+  const normalizedName = namaLengkap.toLowerCase().replace(/\s+/g, ' ').trim();
+  const normalizedAddress = alamat.toLowerCase().replace(/\s+/g, ' ').trim();
+  const [phoneHash, nameHash, addressHash, companionHashesRaw] =
+    await Promise.all([
+      nomorHpKanonik ? sha256Hex(nomorHpKanonik) : Promise.resolve(null),
+      sha256Hex(normalizedName),
+      normalizedAddress ? sha256Hex(normalizedAddress) : Promise.resolve(null),
+      Promise.all(
+        namaPendamping.map((name) =>
+          sha256Hex(name.toLowerCase().replace(/\s+/g, ' ').trim())
+        )
+      ),
+    ]);
+  const companionHashes = companionHashesRaw.filter((h): h is string =>
+    Boolean(h)
+  );
+
+  // Build new document payload matching real Firestore rsvps fields
+  const payload: Record<string, unknown> = {
+    uid: newDocId,
+    namaLengkap,
+    kategoriTamu: input.kategoriTamu,
+    sumberUndangan,
+    nomorHp,
+    nomorHpKanonik,
+    googleEmail,
+    alamat,
+    jumlahPeserta,
+    namaPendamping,
+    kursiIds: cleanSeatIds,
+    kursiLabels: cleanSeatLabels,
+    phoneHash: phoneHash ?? '',
+    nameHash: nameHash ?? '',
+    addressHash: addressHash ?? '',
+    companionHashes,
+    createdAt: serverTimestamp(),
+  };
+
+  // 1. Write the new primary guest document (never overwrites any existing doc)
+  try {
+    await setDoc(newDocRef, payload);
+  } catch (error) {
+    const info = handleFirestoreError(error, OperationType.CREATE, fullPath);
+    const wrapped = new Error(info.error);
+    (wrapped as Error & { firestoreInfo?: FirestoreErrorInfo }).firestoreInfo =
+      info;
+    throw wrapped;
+  }
+
+  // 2. Write NEW seat documents & NEW anti-duplicate lock documents without overwriting existing ones
+  let savedSeatsCount = 0;
+  let savedLocksCount = 0;
+  const skippedExisting: string[] = [];
+  const failedCollections = new Set<string>();
+
+  if (isRsvpsCollection) {
+    for (const seatId of cleanSeatIds) {
+      const resolvedVenue = resolveVenueSeat(seatId);
+      const parsedLegacy = parseSeatId(seatId);
+      const targetSeatId =
+        resolvedVenue && !resolvedVenue.isLegacyMapped
+          ? resolvedVenue.canonicalKey
+          : seatId;
+      const seatRef = doc(db, 'seats', targetSeatId);
+
+      try {
+        const snap = await getDocFromServer(seatRef);
+        if (snap.exists()) {
+          skippedExisting.push(`seats/${targetSeatId}`);
+          continue;
+        }
+        if (resolvedVenue && !resolvedVenue.isLegacyMapped) {
+          const dSeatId = `D${resolvedVenue.block}-${String(
+            resolvedVenue.row
+          ).padStart(2, '0')}-${String(resolvedVenue.col).padStart(2, '0')}`;
+          if (dSeatId !== targetSeatId) {
+            const dSnap = await getDocFromServer(doc(db, 'seats', dSeatId));
+            if (dSnap.exists()) {
+              skippedExisting.push(`seats/${dSeatId}`);
+              continue;
+            }
+          }
+        }
+        if (resolvedVenue && !resolvedVenue.isLegacyMapped) {
+          await setDoc(seatRef, {
+            uid: newDocId,
+            block: resolvedVenue.block,
+            side: resolvedVenue.block <= 2 ? 'kiri' : 'kanan',
+            row: resolvedVenue.row,
+            col: resolvedVenue.col,
+            tier: resolvedVenue.tier,
+            label: formatVenueSlotLabel(
+              resolvedVenue.block,
+              resolvedVenue.row,
+              resolvedVenue.col
+            ),
+            phoneHash: phoneHash ?? '',
+            createdAt: serverTimestamp(),
+          });
+          savedSeatsCount += 1;
+        } else if (parsedLegacy) {
+          await setDoc(seatRef, {
+            uid: newDocId,
+            side: parsedLegacy.side,
+            row: parsedLegacy.row,
+            col: parsedLegacy.col,
+            tier: parsedLegacy.tier,
+            phoneHash: phoneHash ?? '',
+            createdAt: serverTimestamp(),
+          });
+          savedSeatsCount += 1;
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `seats/${targetSeatId}`);
+        failedCollections.add('seats');
+      }
+    }
+
+    if (input.writeDuplicateLocks) {
+      const lockEntries: {
+        col: 'rsvp_phones' | 'rsvp_names' | 'rsvp_addresses';
+        hash: string | null;
+      }[] = [
+        { col: 'rsvp_phones', hash: phoneHash },
+        { col: 'rsvp_names', hash: nameHash },
+        { col: 'rsvp_addresses', hash: addressHash },
+      ];
+
+      for (const entry of lockEntries) {
+        if (!entry.hash) continue;
+        const lockRef = doc(db, entry.col, entry.hash);
+        try {
+          const snap = await getDocFromServer(lockRef);
+          if (snap.exists()) {
+            skippedExisting.push(`${entry.col}/${entry.hash.slice(0, 8)}...`);
+            continue;
+          }
+          await setDoc(lockRef, {
+            uid: newDocId,
+            createdAt: serverTimestamp(),
+          });
+          savedLocksCount += 1;
+        } catch (error) {
+          handleFirestoreError(
+            error,
+            OperationType.CREATE,
+            `${entry.col}/${entry.hash}`
+          );
+          failedCollections.add(entry.col);
+        }
+      }
+    }
+  }
+
+  const warningParts: string[] = [];
+  if (failedCollections.size > 0) {
+    warningParts.push(
+      `Data tamu baru "${namaLengkap}" sudah tersimpan, tetapi penulisan ke (${Array.from(
+        failedCollections
+      ).join(', ')}) ditolak Firestore Rules.`
+    );
+  }
+  if (skippedExisting.length > 0) {
+    warningParts.push(
+      `Kunci yang sudah ada dilewati agar data asli tidak tertimpa (${skippedExisting.join(
+        ', '
+      )}).`
+    );
+  }
+
+  return {
+    docId: newDocId,
+    savedSeatsCount,
+    savedLocksCount,
+    warning: warningParts.length > 0 ? warningParts.join(' ') : undefined,
+  };
+}
+
 

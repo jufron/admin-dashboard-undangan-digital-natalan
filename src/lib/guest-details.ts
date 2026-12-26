@@ -175,13 +175,22 @@ export function parseSeatId(seatId: string): {
 }
 
 export function parseSeatLabelToId(label: string): string | null {
-  const direct = parseSeatId(label);
+  const clean = label.trim();
+  const direct = parseSeatId(clean);
   if (direct) {
     return buildSeatId(direct.side, direct.row, direct.col);
   }
-  const match = label
-    .trim()
-    .match(/(?:Sayap\s+)?(Kiri|Kanan).*?Baris\s+(\d+).*?No\.?\s*(\d+)/i);
+  // Never treat 4-block venue labels (e.g. "Blok 2 (Kiri Tengah) · Baris 4 · No. 4")
+  // as legacy Sayap Kiri / Sayap Kanan seats.
+  if (
+    /\b(?:Blok|Block)\s*[1-4]\b/i.test(clean) ||
+    /Kiri\s*Tengah|Kanan\s*Tengah|Kanan\s*Pojok/i.test(clean)
+  ) {
+    return null;
+  }
+  const match = clean.match(
+    /(?:Sayap\s+)?(Kiri|Kanan)\b(?!\s*(?:Tengah|Pojok)).*?Baris\s+(\d+).*?(?:No\.?|Kursi)\s*(\d+)/i
+  );
   if (!match) return null;
   const side = match[1].toLowerCase() === 'kiri' ? 'kiri' : 'kanan';
   const row = Number.parseInt(match[2], 10);
@@ -192,21 +201,16 @@ export function parseSeatLabelToId(label: string): string | null {
 
 export function extractGuestSeatIds(row: NormalizedGuestRow): string[] {
   const rawIds = pickRawValue(row, ['kursiIds', 'kursi_ids', 'seatIds']);
-  const explicitIds = splitToCleanList(rawIds).map((id) => id.trim());
+  const explicitIds = splitToCleanList(rawIds).map((id) => id.trim()).filter(Boolean);
+
+  if (explicitIds.length > 0) {
+    return Array.from(new Set(explicitIds));
+  }
+
   const details = extractGuestPartyAndSeats(row);
   const parsedFromLabels = details.seats
     .map((label) => parseSeatLabelToId(label) || label)
     .filter(Boolean);
-
-  if (explicitIds.length > 0) {
-    const merged = new Set<string>(explicitIds);
-    for (const id of parsedFromLabels) {
-      if (parseSeatId(id)) {
-        merged.add(id);
-      }
-    }
-    return Array.from(merged);
-  }
 
   return Array.from(new Set(parsedFromLabels));
 }

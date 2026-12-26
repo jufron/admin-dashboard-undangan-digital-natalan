@@ -28,6 +28,7 @@ import {
 import { TARGET_PROJECT_ID } from '../lib/firebase';
 import { getRegistrationCodeMeta } from '../lib/registration-code';
 import { extractGuestPartyAndSeats } from '../lib/guest-details';
+import { GuestSeatDiagnostic } from '../lib/seat-layout';
 
 export type SortDirection = 'asc' | 'desc';
 
@@ -37,6 +38,7 @@ interface GuestTableProps {
   visibleFields: SchemaFieldInfo[];
   statusField: string | null;
   paxField: string | null;
+  seatDiagnosticsMap?: Map<string, GuestSeatDiagnostic>;
   loading: boolean;
   errorInfo: FirestoreErrorInfo | null;
   dbDiagnostic: DatabaseDiagnostic | null;
@@ -62,6 +64,7 @@ export const GuestTable: React.FC<GuestTableProps> = ({
   visibleFields,
   statusField,
   paxField,
+  seatDiagnosticsMap,
   loading,
   errorInfo,
   dbDiagnostic,
@@ -475,7 +478,7 @@ service cloud.firestore {
             Tidak Ada Tamu yang Cocok
           </h3>
           <p className="text-xs text-slate-500">
-            Coba ubah kata kunci pencarian atau pilih tab status RSVP &ldquo;Semua&rdquo;.
+            Coba ubah kata kunci pencarian (nama/kode/kursi) atau reset filter kategori, status hadir, dan monitoring kursi.
           </p>
         </div>
         <button
@@ -701,6 +704,7 @@ service cloud.firestore {
                     : 'text-amber-600';
                 const codeMeta = getRegistrationCodeMeta(row.id, row.raw);
                 const partySeats = extractGuestPartyAndSeats(row);
+                const seatDiag = seatDiagnosticsMap?.get(row.id);
                 const isUpdating = updatingId === row.id;
 
                 return (
@@ -747,8 +751,27 @@ service cloud.firestore {
                       </div>
                     </td>
                     <td className="py-3 px-3.5 min-w-[230px] max-w-[340px]">
-                      <div className="font-semibold text-slate-900 text-sm leading-snug">
-                        {row.displayName}
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        <span className="font-semibold text-slate-900 text-sm leading-snug">
+                          {row.displayName}
+                        </span>
+                        {seatDiag && (
+                          <span
+                            className={`text-[11px] font-semibold whitespace-nowrap ${
+                              seatDiag.tier === 'vip'
+                                ? 'text-amber-700'
+                                : seatDiag.tier === 'panitia'
+                                ? 'text-teal-700'
+                                : 'text-slate-400 font-medium'
+                            }`}
+                          >
+                            {seatDiag.tier === 'vip'
+                              ? 'VIP'
+                              : seatDiag.tier === 'panitia'
+                              ? 'Panitia'
+                              : 'Tamu Biasa'}
+                          </span>
+                        )}
                       </div>
                       {partySeats.companions.length > 0 ? (
                         <div className="mt-1.5 space-y-0.5 text-xs text-slate-600">
@@ -777,15 +800,54 @@ service cloud.firestore {
                     </td>
                     <td className="py-3 px-3.5 min-w-[180px] max-w-[280px]">
                       {partySeats.seats.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {partySeats.seats.map((seat, sIdx) => (
-                            <span
-                              key={`${seat}-${sIdx}`}
-                              className="inline-block px-2 py-0.5 bg-slate-100 border border-slate-200 rounded text-xs font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap"
-                            >
-                              {seat}
-                            </span>
-                          ))}
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {partySeats.seats.map((seat, sIdx) => (
+                              <span
+                                key={`${seat}-${sIdx}`}
+                                className="inline-block px-2 py-0.5 bg-slate-100 border border-slate-200 rounded text-xs font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap"
+                              >
+                                {seat}
+                              </span>
+                            ))}
+                          </div>
+                          {seatDiag && seatDiag.hasAnyDuplicateOrConflict && (
+                            <div className="space-y-0.5 text-[11px] leading-snug">
+                              {seatDiag.conflictSeats.map((cs) => (
+                                <div
+                                  key={cs.canonicalKey}
+                                  className="text-red-700 font-medium"
+                                >
+                                  Bentrok {cs.canonicalKey}
+                                  {cs.otherGuestNames.length > 0
+                                    ? ` dengan ${cs.otherGuestNames.join(', ')}`
+                                    : cs.seatUidMismatch
+                                    ? ' (UID beda di seats)'
+                                    : ''}
+                                </div>
+                              ))}
+                              {seatDiag.duplicateIdGroups.map((dg) => (
+                                <div
+                                  key={dg.canonicalKey}
+                                  className="text-amber-800 font-medium font-mono"
+                                >
+                                  ID dobel: {dg.rawIds.join(' + ')}
+                                </div>
+                              ))}
+                              {seatDiag.exceedsMaxSeats && (
+                                <div className="text-amber-800 font-medium font-mono">
+                                  {seatDiag.rawSeatIds.length} ID ({seatDiag.canonicalKeys.length} posisi) · batas 3
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {seatDiag &&
+                            !seatDiag.hasConflict &&
+                            seatDiag.hasRsvpOnly && (
+                              <div className="text-[11px] text-amber-700 font-mono">
+                                Belum tercatat di seats ({seatDiag.rsvpOnlyKeys.length})
+                              </div>
+                            )}
                         </div>
                       ) : (
                         <span className="text-xs text-slate-400">—</span>

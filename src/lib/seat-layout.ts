@@ -130,27 +130,35 @@ export function resolveVenueSeat(
 ): ParsedVenueSeat | null {
   const text = rawIdOrLabel.trim();
 
-  // 0. Explicit block + row + col in Firestore `seats` document metadata
+  // 0. Explicit block + row + col in Firestore `seats` document metadata (including side: "d1".."d4")
+  const sideBlockMatch =
+    typeof seatMeta?.side === 'string'
+      ? seatMeta.side.trim().toLowerCase().match(/^d([1-4])$/)
+      : null;
+  const inferredBlock =
+    seatMeta?.block ??
+    (sideBlockMatch ? (Number(sideBlockMatch[1]) as VenueBlockNumber) : undefined);
+
   if (
-    seatMeta?.block &&
-    seatMeta.row &&
-    seatMeta.col &&
-    isValidVenuePosition(seatMeta.block, seatMeta.row, seatMeta.col)
+    inferredBlock &&
+    seatMeta?.row &&
+    seatMeta?.col &&
+    isValidVenuePosition(inferredBlock, seatMeta.row, seatMeta.col)
   ) {
     return {
-      canonicalKey: buildVenueSlotKey(seatMeta.block, seatMeta.row, seatMeta.col),
-      block: seatMeta.block,
+      canonicalKey: buildVenueSlotKey(inferredBlock, seatMeta.row, seatMeta.col),
+      block: inferredBlock,
       row: seatMeta.row,
       col: seatMeta.col,
-      tier: getBlockSeatTier(seatMeta.block, seatMeta.row),
+      tier: getBlockSeatTier(inferredBlock, seatMeta.row),
       isLegacyMapped: false,
     };
   }
 
-  // 1. Explicit Block ID formats: B1-04-05, BLOK1-04-05, BLOK-1-04-05, BLOCK_1_4_5
+  // 1. Explicit Block ID formats: B1-04-05, D1-04-05, BLOK1-04-05, BLOK-1-04-05, BLOCK_1_4_5
   const blockIdMatch = text
     .toUpperCase()
-    .match(/^(?:B|BLOK|BLOCK)[-_ ]?([1-4])[-_ :](\d{1,2})[-_ :](\d{1,2})$/);
+    .match(/^(?:B|D|BLOK|BLOCK)[-_ ]?([1-4])[-_ :](\d{1,2})[-_ :](\d{1,2})$/);
   if (blockIdMatch) {
     const block = Number(blockIdMatch[1]) as VenueBlockNumber;
     const row = Number(blockIdMatch[2]);
@@ -290,6 +298,12 @@ export function resolveVenueSeat(
   return null;
 }
 
+export interface DuplicateGuestRawIds {
+  guestId: string;
+  guestName: string;
+  rawIds: string[];
+}
+
 export interface VenueSeatSlot {
   key: string;
   block: VenueBlockNumber | null;
@@ -301,6 +315,11 @@ export interface VenueSeatSlot {
   rsvpOwners: NormalizedGuestRow[];
   seatRecords: SeatRecord[];
   rawSeatLabels: string[];
+  rawOwnerSeatIds: string[];
+  duplicateRawIdsByGuest: DuplicateGuestRawIds[];
+  hasMultipleSeatDocs: boolean;
+  hasGuestDuplicateIds: boolean;
+  hasDuplicateIssue: boolean;
   syncStatus: SeatSyncStatus;
   syncNote: string;
   isLegacyFormat: boolean;
@@ -330,6 +349,8 @@ export interface SeatTrackingStats {
   rsvpOnlyCount: number;
   seatOnlyCount: number;
   conflictCount: number;
+  duplicateIssueCount: number;
+  duplicateRawIdCount: number;
   extraSeatCount: number;
   blockRemaining: Record<VenueBlockNumber, number>;
 }
@@ -479,6 +500,11 @@ export function buildSeatTrackingIndex(
           rsvpOwners: [],
           seatRecords: [],
           rawSeatLabels: [],
+          rawOwnerSeatIds: [],
+          duplicateRawIdsByGuest: [],
+          hasMultipleSeatDocs: false,
+          hasGuestDuplicateIds: false,
+          hasDuplicateIssue: false,
           syncStatus: 'empty',
           syncNote: 'Tersedia',
           isLegacyFormat: false,
@@ -506,6 +532,11 @@ export function buildSeatTrackingIndex(
         rsvpOwners: [],
         seatRecords: [],
         rawSeatLabels: [],
+        rawOwnerSeatIds: [],
+        duplicateRawIdsByGuest: [],
+        hasMultipleSeatDocs: false,
+        hasGuestDuplicateIds: false,
+        hasDuplicateIssue: false,
         syncStatus: 'empty',
         syncNote: '',
         isLegacyFormat: true,
@@ -515,7 +546,29 @@ export function buildSeatTrackingIndex(
     return existing;
   };
 
-  // 2. Map every guest's seats from `rsvps`
+  // 2. Map every guest's seats from `rsvps` (preserving raw IDs to detect B+D duplicates)
+  const slotGuestRawIds = new Map<string, Map<string, string[]>>();
+  const recordRawIdForSlot = (
+    slot: VenueSeatSlot,
+    guestId: string,
+    rawToken: string
+  ) => {
+    if (!rawToken) return;
+    if (!slot.rawOwnerSeatIds.includes(rawToken)) {
+      slot.rawOwnerSeatIds.push(rawToken);
+    }
+    let perGuest = slotGuestRawIds.get(slot.key);
+    if (!perGuest) {
+      perGuest = new Map<string, string[]>();
+      slotGuestRawIds.set(slot.key, perGuest);
+    }
+    const existingList = perGuest.get(guestId) ?? [];
+    if (!existingList.includes(rawToken)) {
+      existingList.push(rawToken);
+      perGuest.set(guestId, existingList);
+    }
+  };
+
   for (const guest of rows) {
     const seatIds = extractGuestSeatIds(guest);
     const partySeats = extractGuestPartyAndSeats(guest);
@@ -532,12 +585,15 @@ export function buildSeatTrackingIndex(
 
       if (resolved) {
         const slot = slotsByKey.get(resolved.canonicalKey);
-        if (slot && !seenKeysForGuest.has(slot.key)) {
-          seenKeysForGuest.add(slot.key);
-          guestsWithAssignedSeats.add(guest.id);
-          slot.rsvpOwners.push(guest);
-          if (resolved.isLegacyMapped) {
-            slot.isLegacyFormat = true;
+        if (slot) {
+          recordRawIdForSlot(slot, guest.id, idToken || labelToken);
+          if (!seenKeysForGuest.has(slot.key)) {
+            seenKeysForGuest.add(slot.key);
+            guestsWithAssignedSeats.add(guest.id);
+            slot.rsvpOwners.push(guest);
+            if (resolved.isLegacyMapped) {
+              slot.isLegacyFormat = true;
+            }
           }
           const rawLabel = labelToken || idToken;
           if (rawLabel && !slot.rawSeatLabels.includes(rawLabel)) {
@@ -563,13 +619,14 @@ export function buildSeatTrackingIndex(
           labelToken || idToken,
           detectGuestSeatTier(guest)
         );
+        recordRawIdForSlot(extra, guest.id, token);
         if (!seenKeysForGuest.has(extra.key)) {
           seenKeysForGuest.add(extra.key);
           guestsWithAssignedSeats.add(guest.id);
           extra.rsvpOwners.push(guest);
-          if (!extra.rawSeatLabels.includes(token)) {
-            extra.rawSeatLabels.push(token);
-          }
+        }
+        if (!extra.rawSeatLabels.includes(token)) {
+          extra.rawSeatLabels.push(token);
         }
       }
     }
@@ -649,10 +706,44 @@ export function buildSeatTrackingIndex(
 
   const allOccupiedOrMismatchedSlots: VenueSeatSlot[] = [];
 
+  let duplicateIssueCount = 0;
+  let duplicateRawIdCount = 0;
+
+  const finalizeSlotDuplicates = (slot: VenueSeatSlot) => {
+    const perGuest = slotGuestRawIds.get(slot.key);
+    const dupes: DuplicateGuestRawIds[] = [];
+    if (perGuest) {
+      for (const owner of slot.rsvpOwners) {
+        const rawIds = perGuest.get(owner.id) ?? [];
+        if (rawIds.length > 1) {
+          dupes.push({
+            guestId: owner.id,
+            guestName: owner.displayName,
+            rawIds,
+          });
+        }
+      }
+    }
+    slot.duplicateRawIdsByGuest = dupes;
+    slot.hasGuestDuplicateIds = dupes.length > 0;
+    slot.hasMultipleSeatDocs = slot.seatRecords.length > 1;
+    slot.hasDuplicateIssue =
+      slot.syncStatus === 'conflict' ||
+      slot.hasGuestDuplicateIds ||
+      slot.hasMultipleSeatDocs;
+    if (slot.hasGuestDuplicateIds || slot.hasMultipleSeatDocs) {
+      duplicateRawIdCount += 1;
+    }
+    if (slot.hasDuplicateIssue) {
+      duplicateIssueCount += 1;
+    }
+  };
+
   for (const slot of slotsByKey.values()) {
     const { status, note } = computeSlotSyncStatus(slot);
     slot.syncStatus = status;
     slot.syncNote = note;
+    finalizeSlotDuplicates(slot);
 
     if (status !== 'empty') {
       allOccupiedOrMismatchedSlots.push(slot);
@@ -681,6 +772,7 @@ export function buildSeatTrackingIndex(
     const { status, note } = computeSlotSyncStatus(extra);
     extra.syncStatus = status;
     extra.syncNote = note;
+    finalizeSlotDuplicates(extra);
     if (status !== 'empty') {
       allOccupiedOrMismatchedSlots.push(extra);
       if (status === 'matched') matchedCount += 1;
@@ -718,8 +810,221 @@ export function buildSeatTrackingIndex(
       rsvpOnlyCount,
       seatOnlyCount,
       conflictCount,
+      duplicateIssueCount,
+      duplicateRawIdCount,
       extraSeatCount: extraSlots.length,
       blockRemaining,
     },
   };
+}
+
+export interface GuestDuplicateGroup {
+  canonicalKey: string;
+  displayLabel: string;
+  rawIds: string[];
+}
+
+export interface GuestConflictSeat {
+  canonicalKey: string;
+  displayLabel: string;
+  otherGuestNames: string[];
+  seatUidMismatch: boolean;
+}
+
+export interface GuestSeatDiagnostic {
+  tier: SeatAreaTier;
+  rawSeatIds: string[];
+  canonicalKeys: string[];
+  duplicateIdGroups: GuestDuplicateGroup[];
+  conflictSeats: GuestConflictSeat[];
+  rsvpOnlyKeys: string[];
+  hasSeat: boolean;
+  hasDuplicateRawIds: boolean;
+  hasConflict: boolean;
+  hasRsvpOnly: boolean;
+  exceedsMaxSeats: boolean;
+  hasAnyDuplicateOrConflict: boolean;
+  seatSearchText: string;
+}
+
+function expandSeatTokenForSearch(rawToken: string): string {
+  const clean = rawToken.trim();
+  if (!clean) return '';
+  const parts: string[] = [clean.toLowerCase()];
+
+  // Preserve exact prefix shorthand (e.g. D2-04-04 -> "d2 4 4 d2-4-4") without fabricating D for B-only IDs
+  const prefixMatch = clean
+    .toUpperCase()
+    .match(/^([BD])([1-4])[-_ :](\d{1,2})[-_ :](\d{1,2})$/);
+  if (prefixMatch) {
+    const p = prefixMatch[1].toLowerCase();
+    const blk = prefixMatch[2];
+    const r = Number(prefixMatch[3]);
+    const c = Number(prefixMatch[4]);
+    parts.push(`${p}${blk}-${r}-${c}`, `${p}${blk} ${r} ${c}`, `blok ${blk}`, `baris ${r}`, `no ${c}`, `no. ${c}`);
+  }
+
+  const resolved = resolveVenueSeat(clean);
+  if (resolved) {
+    parts.push(
+      resolved.canonicalKey.toLowerCase(),
+      formatVenueSlotLabel(resolved.block, resolved.row, resolved.col).toLowerCase(),
+      `b${resolved.block}-${resolved.row}-${resolved.col}`,
+      `b${resolved.block} ${resolved.row} ${resolved.col}`,
+      `blok ${resolved.block}`,
+      `blok${resolved.block}`,
+      `baris ${resolved.row}`,
+      `brs ${resolved.row}`,
+      `no ${resolved.col}`,
+      `no. ${resolved.col}`,
+      `blok ${resolved.block} baris ${resolved.row}`,
+      `blok ${resolved.block} baris ${resolved.row} no ${resolved.col}`,
+      `blok ${resolved.block} baris ${resolved.row} no. ${resolved.col}`
+    );
+  }
+
+  return parts.join(' ');
+}
+
+export function buildSlotSearchText(slot: VenueSeatSlot): string {
+  const parts: string[] = [
+    slot.key.toLowerCase(),
+    slot.displayLabel.toLowerCase(),
+    slot.blockLabel.toLowerCase(),
+    slot.tier,
+  ];
+  if (slot.block) {
+    parts.push(
+      `blok ${slot.block}`,
+      `blok${slot.block}`,
+      `b${slot.block}-${slot.row}-${slot.col}`,
+      `b${slot.block} ${slot.row} ${slot.col}`,
+      `baris ${slot.row}`,
+      `brs ${slot.row}`,
+      `no ${slot.col}`,
+      `no. ${slot.col}`,
+      `blok ${slot.block} baris ${slot.row}`,
+      `blok ${slot.block} baris ${slot.row} no ${slot.col}`,
+      `blok ${slot.block} baris ${slot.row} no. ${slot.col}`
+    );
+  }
+  for (const lbl of slot.rawSeatLabels) {
+    parts.push(expandSeatTokenForSearch(lbl));
+  }
+  for (const rawId of slot.rawOwnerSeatIds) {
+    parts.push(expandSeatTokenForSearch(rawId));
+  }
+  for (const owner of slot.rsvpOwners) {
+    parts.push(owner.searchBlob);
+  }
+  for (const sr of slot.seatRecords) {
+    parts.push(
+      expandSeatTokenForSearch(sr.id),
+      (sr.uid || '').toLowerCase(),
+      (sr.guestName || '').toLowerCase(),
+      sr.label ? expandSeatTokenForSearch(sr.label) : ''
+    );
+  }
+  return parts.filter(Boolean).join(' ');
+}
+
+export function buildGuestSeatDiagnosticsMap(
+  rows: NormalizedGuestRow[],
+  trackingIndex: SeatTrackingIndex,
+  maxSeatsPerGuest = 3
+): Map<string, GuestSeatDiagnostic> {
+  const map = new Map<string, GuestSeatDiagnostic>();
+
+  for (const guest of rows) {
+    const tier = detectGuestSeatTier(guest);
+    const rawSeatIds = extractGuestSeatIds(guest);
+    const partyLabels = extractGuestPartyAndSeats(guest).seats;
+    const byCanonical = new Map<string, { displayLabel: string; rawIds: string[] }>();
+
+    for (const rawId of rawSeatIds) {
+      const resolved = resolveVenueSeat(rawId);
+      const canonicalKey = resolved ? resolved.canonicalKey : `EXTRA:${rawId.trim().toUpperCase()}`;
+      const displayLabel = resolved
+        ? formatVenueSlotLabel(resolved.block, resolved.row, resolved.col)
+        : rawId;
+      const entry = byCanonical.get(canonicalKey) ?? { displayLabel, rawIds: [] };
+      if (!entry.rawIds.includes(rawId)) {
+        entry.rawIds.push(rawId);
+      }
+      byCanonical.set(canonicalKey, entry);
+    }
+
+    const canonicalKeys = Array.from(byCanonical.keys());
+    const duplicateIdGroups: GuestDuplicateGroup[] = [];
+    const conflictSeats: GuestConflictSeat[] = [];
+    const rsvpOnlyKeys: string[] = [];
+
+    for (const [canonicalKey, entry] of byCanonical.entries()) {
+      if (entry.rawIds.length > 1) {
+        duplicateIdGroups.push({
+          canonicalKey,
+          displayLabel: entry.displayLabel,
+          rawIds: entry.rawIds,
+        });
+      }
+
+      const slot =
+        trackingIndex.slotsByKey.get(canonicalKey) ??
+        trackingIndex.extraSlots.find((s) => s.key === canonicalKey);
+      if (!slot) continue;
+
+      if (slot.syncStatus === 'conflict') {
+        const otherGuestNames = slot.rsvpOwners
+          .filter((o) => o.id !== guest.id)
+          .map((o) => o.displayName);
+        const guestUids = getGuestCandidateUids(guest);
+        const seatUidMismatch = slot.seatRecords.some(
+          (sr) => Boolean(sr.uid) && !guestUids.has(sr.uid)
+        );
+        conflictSeats.push({
+          canonicalKey,
+          displayLabel: slot.displayLabel,
+          otherGuestNames,
+          seatUidMismatch,
+        });
+      } else if (slot.syncStatus === 'rsvp-only') {
+        rsvpOnlyKeys.push(canonicalKey);
+      }
+    }
+
+    const hasDuplicateRawIds = duplicateIdGroups.length > 0;
+    const hasConflict = conflictSeats.length > 0;
+    const hasRsvpOnly = rsvpOnlyKeys.length > 0;
+    const exceedsMaxSeats =
+      rawSeatIds.length > maxSeatsPerGuest || canonicalKeys.length > maxSeatsPerGuest;
+
+    const searchParts = [
+      ...rawSeatIds.map(expandSeatTokenForSearch),
+      ...partyLabels.map(expandSeatTokenForSearch),
+    ];
+    for (const cs of conflictSeats) {
+      searchParts.push(...cs.otherGuestNames.map((n) => n.toLowerCase()));
+    }
+    if (tier === 'vip') searchParts.push('vip');
+    if (tier === 'panitia') searchParts.push('panitia pengisi');
+    if (tier === 'reguler') searchParts.push('tamu biasa reguler');
+
+    map.set(guest.id, {
+      tier,
+      rawSeatIds,
+      canonicalKeys,
+      duplicateIdGroups,
+      conflictSeats,
+      rsvpOnlyKeys,
+      hasSeat: rawSeatIds.length > 0 || canonicalKeys.length > 0,
+      hasDuplicateRawIds,
+      hasConflict,
+      hasRsvpOnly,
+      exceedsMaxSeats,
+      hasAnyDuplicateOrConflict: hasDuplicateRawIds || hasConflict || exceedsMaxSeats,
+      seatSearchText: searchParts.filter(Boolean).join(' '),
+    });
+  }
+
+  return map;
 }

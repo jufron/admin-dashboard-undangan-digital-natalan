@@ -24,7 +24,7 @@ import {
   VENUE_BLOCKS,
   VenueBlockNumber,
 } from '../lib/seat-layout';
-import { TARGET_PROJECT_ID } from '../lib/firebase';
+import { MAX_SEATS_PER_GUEST, TARGET_PROJECT_ID } from '../lib/firebase';
 
 interface EditSeatModalProps {
   open: boolean;
@@ -174,14 +174,25 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
     const seatKey = buildVenueSlotKey(block, row, col);
     if (occupiedByOtherMap.has(seatKey)) return;
 
-    setSelectedIds((prev) =>
-      prev.includes(seatKey)
-        ? prev.filter((id) => id !== seatKey)
-        : [...prev, seatKey]
-    );
+    if (selectedIds.includes(seatKey)) {
+      setErrorMsg(null);
+      setSelectedIds((prev) => prev.filter((id) => id !== seatKey));
+      return;
+    }
+
+    if (selectedIds.length >= MAX_SEATS_PER_GUEST) {
+      setErrorMsg(
+        `Maksimal ${MAX_SEATS_PER_GUEST} kursi per tamu. Lepas salah satu kursi terlebih dahulu untuk mengganti posisi.`
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setSelectedIds((prev) => [...prev, seatKey]);
   };
 
   const removeSeatId = (id: string) => {
+    setErrorMsg(null);
     setSelectedIds((prev) => prev.filter((x) => x !== id));
   };
 
@@ -192,9 +203,16 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
     const resolved = resolveVenueSeat(val);
     const idToAdd = resolved ? resolved.canonicalKey : val;
     if (!selectedIds.includes(idToAdd)) {
+      if (selectedIds.length >= MAX_SEATS_PER_GUEST) {
+        setErrorMsg(
+          `Maksimal ${MAX_SEATS_PER_GUEST} kursi per tamu. Lepas salah satu kursi terlebih dahulu.`
+        );
+        return;
+      }
       if (!resolved) {
         setCustomLabelsById((prev) => ({ ...prev, [idToAdd]: val }));
       }
+      setErrorMsg(null);
       setSelectedIds((prev) => [...prev, idToAdd]);
     }
     setCustomInput('');
@@ -283,7 +301,7 @@ service cloud.firestore {
                 </span>{' '}
                 · Terpilih:{' '}
                 <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                  {selectedIds.length} kursi
+                  {selectedIds.length}/{MAX_SEATS_PER_GUEST} kursi
                 </span>
               </p>
             </div>

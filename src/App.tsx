@@ -15,10 +15,13 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
   buildCollectionRef,
+  CreateGuestInput,
+  createGuestRecord,
   DEFAULT_DATABASE_ID,
   deleteGuestAndReleaseSeats,
   deleteOrphanLockRecords,
@@ -29,6 +32,7 @@ import {
   initAuth,
   logoutGoogle,
   markGuestCheckIn,
+  MAX_SEATS_PER_GUEST,
   releaseSeatDocument,
   scanCommonCollections,
   subscribeLockCollections,
@@ -38,7 +42,11 @@ import {
 } from './lib/firebase';
 import { getRegistrationCodeMeta } from './lib/registration-code';
 import { extractGuestPartyAndSeats } from './lib/guest-details';
-import { buildSeatTrackingIndex } from './lib/seat-layout';
+import {
+  buildGuestSeatDiagnosticsMap,
+  buildSeatTrackingIndex,
+  SeatAreaTier,
+} from './lib/seat-layout';
 import {
   analyzeSchema,
   computeSummary,
@@ -64,6 +72,7 @@ import { GoogleSheetsModal } from './components/GoogleSheetsModal';
 import { QrCheckInModal } from './components/QrCheckInModal';
 import { EditSeatModal } from './components/EditSeatModal';
 import { DeleteGuestModal } from './components/DeleteGuestModal';
+import { AddGuestModal } from './components/AddGuestModal';
 import { SeatTrackingView } from './components/SeatTrackingView';
 
 const STORAGE_COLLECTION_KEY = 'guest_dashboard_collection_path_v2';
@@ -123,6 +132,17 @@ function DashboardApp() {
   // Filtering & sorting
   const [searchQuery, setSearchQuery] = useState('');
   const [rsvpFilter, setRsvpFilter] = useState<RsvpCategory>('all');
+  const [guestTierFilter, setGuestTierFilter] = useState<'all' | SeatAreaTier>('all');
+  const [seatIssueFilter, setSeatIssueFilter] = useState<
+    | 'all'
+    | 'any-issue'
+    | 'conflict'
+    | 'duplicate-ids'
+    | 'over-3'
+    | 'rsvp-only'
+    | 'has-seat'
+    | 'no-seat'
+  >('all');
   const [sortKey, setSortKey] = useState<string>('__checkin__');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
 
@@ -132,6 +152,7 @@ function DashboardApp() {
   const [selectedGuestId, setSelectedGuestId] = useState<string | null>(null);
   const [editingSeatGuestId, setEditingSeatGuestId] = useState<string | null>(null);
   const [deletingGuestId, setDeletingGuestId] = useState<string | null>(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
   const [occupiedSeats, setOccupiedSeats] = useState<SeatRecord[]>([]);
   const [seatsError, setSeatsError] = useState<FirestoreErrorInfo | null>(null);
   const [lockRecords, setLockRecords] = useState<LockRecord[]>([]);
@@ -270,12 +291,64 @@ function DashboardApp() {
     [normalizedRows]
   );
 
-  const occupiedSeatCount = useMemo(
-    () =>
-      buildSeatTrackingIndex(normalizedRows, occupiedSeats).stats
-        .totalOccupiedOrSpecialSeats,
+  const seatTrackingIndex = useMemo(
+    () => buildSeatTrackingIndex(normalizedRows, occupiedSeats),
     [normalizedRows, occupiedSeats]
   );
+
+  const occupiedSeatCount = seatTrackingIndex.stats.totalOccupiedOrSpecialSeats;
+
+  const seatDiagnosticsMap = useMemo(
+    () =>
+      buildGuestSeatDiagnosticsMap(
+        normalizedRows,
+        seatTrackingIndex,
+        MAX_SEATS_PER_GUEST
+      ),
+    [normalizedRows, seatTrackingIndex]
+  );
+
+  const guestMonitoringCounts = useMemo(() => {
+    let reguler = 0;
+    let panitia = 0;
+    let vip = 0;
+    let anyIssue = 0;
+    let conflict = 0;
+    let duplicateIds = 0;
+    let over3 = 0;
+    let rsvpOnly = 0;
+    let hasSeat = 0;
+    let noSeat = 0;
+
+    for (const row of normalizedRows) {
+      const diag = seatDiagnosticsMap.get(row.id);
+      if (!diag) continue;
+      if (diag.tier === 'vip') vip += 1;
+      else if (diag.tier === 'panitia') panitia += 1;
+      else reguler += 1;
+
+      if (diag.hasAnyDuplicateOrConflict) anyIssue += 1;
+      if (diag.hasConflict) conflict += 1;
+      if (diag.hasDuplicateRawIds) duplicateIds += 1;
+      if (diag.exceedsMaxSeats) over3 += 1;
+      if (diag.hasRsvpOnly) rsvpOnly += 1;
+      if (diag.hasSeat) hasSeat += 1;
+      else noSeat += 1;
+    }
+
+    return {
+      reguler,
+      panitia,
+      vip,
+      anyIssue,
+      conflict,
+      duplicateIds,
+      over3,
+      rsvpOnly,
+      hasSeat,
+      noSeat,
+    };
+  }, [normalizedRows, seatDiagnosticsMap]);
 
   const orphanLocks = useMemo(() => {
     if (loading || errorInfo || collectionPath.trim() !== 'rsvps') return [];
@@ -316,6 +389,19 @@ function DashboardApp() {
     [normalizedRows, deletingGuestId]
   );
 
+  const hasActiveGuestFilters =
+    Boolean(searchQuery.trim()) ||
+    rsvpFilter !== 'all' ||
+    guestTierFilter !== 'all' ||
+    seatIssueFilter !== 'all';
+
+  const handleResetGuestFilters = () => {
+    setSearchQuery('');
+    setRsvpFilter('all');
+    setGuestTierFilter('all');
+    setSeatIssueFilter('all');
+  };
+
   const filteredAndSortedRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = normalizedRows.filter((row) => {
@@ -333,8 +419,44 @@ function DashboardApp() {
       ) {
         return false;
       }
-      if (q && !row.searchBlob.includes(q)) {
+
+      const diag = seatDiagnosticsMap.get(row.id);
+
+      if (guestTierFilter !== 'all' && diag && diag.tier !== guestTierFilter) {
         return false;
+      }
+
+      if (seatIssueFilter !== 'all' && diag) {
+        if (seatIssueFilter === 'any-issue' && !diag.hasAnyDuplicateOrConflict) {
+          return false;
+        }
+        if (seatIssueFilter === 'conflict' && !diag.hasConflict) {
+          return false;
+        }
+        if (seatIssueFilter === 'duplicate-ids' && !diag.hasDuplicateRawIds) {
+          return false;
+        }
+        if (seatIssueFilter === 'over-3' && !diag.exceedsMaxSeats) {
+          return false;
+        }
+        if (seatIssueFilter === 'rsvp-only' && !diag.hasRsvpOnly) {
+          return false;
+        }
+        if (seatIssueFilter === 'has-seat' && !diag.hasSeat) {
+          return false;
+        }
+        if (seatIssueFilter === 'no-seat' && diag.hasSeat) {
+          return false;
+        }
+      }
+
+      if (q) {
+        const combined = diag
+          ? `${row.searchBlob} ${diag.seatSearchText}`
+          : row.searchBlob;
+        if (!combined.includes(q)) {
+          return false;
+        }
       }
       return true;
     });
@@ -379,7 +501,16 @@ function DashboardApp() {
     });
 
     return sorted;
-  }, [normalizedRows, searchQuery, rsvpFilter, sortKey, sortDir]);
+  }, [
+    normalizedRows,
+    seatDiagnosticsMap,
+    searchQuery,
+    rsvpFilter,
+    guestTierFilter,
+    seatIssueFilter,
+    sortKey,
+    sortDir,
+  ]);
 
   const handleApplyCollectionPath = (nextPath: string) => {
     const trimmed = nextPath.trim();
@@ -461,6 +592,31 @@ function DashboardApp() {
       `Kursi untuk ${guest.displayName} diperbarui (${nextSeatLabels.length} kursi).`
     );
     setTimeout(() => setExportFeedback(null), 3500);
+  };
+
+  const handleCreateGuest = async (input: CreateGuestInput) => {
+    setDeleteWarning(null);
+    const result = await createGuestRecord(
+      databaseId,
+      collectionPath,
+      input,
+      normalizedRows
+    );
+    if (result.warning) {
+      setDeleteWarning(result.warning);
+    }
+    const details: string[] = [];
+    if (result.savedSeatsCount > 0) {
+      details.push(`${result.savedSeatsCount} kursi`);
+    }
+    if (result.savedLocksCount > 0) {
+      details.push(`${result.savedLocksCount} kunci anti-duplikat`);
+    }
+    const suffix = details.length > 0 ? ` (${details.join(' + ')})` : '';
+    setExportFeedback(
+      `Data tamu baru "${input.namaLengkap}" berhasil ditambahkan ke ${collectionPath}${suffix}.`
+    );
+    setTimeout(() => setExportFeedback(null), 4000);
   };
 
   const handleConfirmDeleteGuest = async (guest: NormalizedGuestRow) => {
@@ -809,16 +965,16 @@ match /rsvp_addresses/{hash} {
               {/* KPI Summary Strip */}
               <KpiStrip summary={summary} loading={loading} />
 
-              {/* Search & Segmented Check-In / RSVP Filter Toolbar */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                <div className="flex items-center gap-2 flex-1 max-w-xl">
-                  <div className="relative flex-1">
+              {/* Search & Action Toolbar */}
+              <div className="space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="relative flex-1 max-w-2xl">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Cari nama tamu, kode tabel, kode UID, atau kontak..."
+                      placeholder="Cari nama, pendamping, kode, kontak, atau kursi (mis. Blok 2 / Baris 4 / B3-04-06 / D2-04-04)..."
                       className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
                     />
                     {searchQuery && (
@@ -832,22 +988,44 @@ match /rsvp_addresses/{hash} {
                       </button>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQrInitialMode('code');
-                      setQrModalOpen(true);
-                    }}
-                    disabled={normalizedRows.length === 0}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <Keyboard className="w-3.5 h-3.5" />
-                    <span>Cek Kode</span>
-                  </button>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQrInitialMode('code');
+                        setQrModalOpen(true);
+                      }}
+                      disabled={normalizedRows.length === 0}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      <span>Cek Kode</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Tambah Data</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReloadNonce((n) => n + 1)}
+                      className="p-2 bg-white border border-slate-200 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
+                      title="Muat ulang data Firestore"
+                      aria-label="Muat ulang data Firestore"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
-                  <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                {/* Filter Row: Kehadiran, Kategori (Tamu Biasa / Panitia / VIP), & Monitoring Kursi */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Status Check-In / RSVP */}
+                  <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
                     {(
                       [
                         { id: 'all', label: 'Semua', count: summary.totalGuests },
@@ -874,14 +1052,14 @@ match /rsvp_addresses/{hash} {
                           key={tab.id}
                           type="button"
                           onClick={() => setRsvpFilter(tab.id)}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                          className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                             active
                               ? 'bg-white text-slate-900 shadow-sm'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
                           {tab.label}{' '}
-                          <span className="font-mono tabular-nums text-slate-400 ml-1">
+                          <span className="font-mono tabular-nums text-slate-400 ml-0.5">
                             {tab.count}
                           </span>
                         </button>
@@ -889,20 +1067,89 @@ match /rsvp_addresses/{hash} {
                     })}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setReloadNonce((n) => n + 1)}
-                    className="p-2 bg-white border border-slate-200 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
-                    title="Muat ulang data Firestore"
-                    aria-label="Muat ulang data Firestore"
+                  {/* Kategori Tamu: Tamu Biasa / Panitia / VIP */}
+                  <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
+                    {(
+                      [
+                        { id: 'all', label: 'Semua Tipe', count: normalizedRows.length },
+                        { id: 'reguler', label: 'Tamu Biasa', count: guestMonitoringCounts.reguler },
+                        { id: 'panitia', label: 'Panitia', count: guestMonitoringCounts.panitia },
+                        { id: 'vip', label: 'VIP', count: guestMonitoringCounts.vip },
+                      ] as const
+                    ).map((tab) => {
+                      const active = guestTierFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setGuestTierFilter(tab.id)}
+                          className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {tab.label}{' '}
+                          <span className="font-mono tabular-nums text-slate-400 ml-0.5">
+                            {tab.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Monitoring Kursi & Duplikat */}
+                  <select
+                    value={seatIssueFilter}
+                    onChange={(e) =>
+                      setSeatIssueFilter(e.target.value as typeof seatIssueFilter)
+                    }
+                    aria-label="Filter monitoring kursi dan duplikat"
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors focus:outline-none focus:ring-2 focus:ring-slate-900/15 whitespace-nowrap shrink-0 ${
+                      seatIssueFilter !== 'all'
+                        ? 'bg-amber-50 border-amber-300 text-amber-950'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                    }`}
                   >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
+                    <option value="all">Monitoring Kursi: Semua</option>
+                    <option value="any-issue">
+                      Duplikat / Bentrok / &gt;3 ID ({guestMonitoringCounts.anyIssue})
+                    </option>
+                    <option value="conflict">
+                      Bentrok Antar Tamu ({guestMonitoringCounts.conflict})
+                    </option>
+                    <option value="duplicate-ids">
+                      ID Dobel B+D ({guestMonitoringCounts.duplicateIds})
+                    </option>
+                    <option value="over-3">
+                      &gt; 3 ID Kursi ({guestMonitoringCounts.over3})
+                    </option>
+                    <option value="rsvp-only">
+                      Belum Tercatat di seats ({guestMonitoringCounts.rsvpOnly})
+                    </option>
+                    <option value="has-seat">
+                      Sudah Ada Kursi ({guestMonitoringCounts.hasSeat})
+                    </option>
+                    <option value="no-seat">
+                      Tanpa Kursi ({guestMonitoringCounts.noSeat})
+                    </option>
+                  </select>
+
+                  {hasActiveGuestFilters && (
+                    <button
+                      type="button"
+                      onClick={handleResetGuestFilters}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Reset Filter</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {/* Row count & quick hint */}
-              <div className="flex items-center justify-between text-xs text-slate-500">
+              {/* Row count & read-only duplicate monitoring hint */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                 <div>
                   Menampilkan{' '}
                   <span className="font-mono font-medium text-slate-900 tabular-nums">
@@ -915,9 +1162,26 @@ match /rsvp_addresses/{hash} {
                   dokumen
                   <span className="hidden sm:inline">
                     {' '}
-                    · Klik baris tamu untuk memeriksa detail dokumen atau Scan QR untuk check-in
+                    · Mode pantau baca-saja (tidak mengubah data otomatis)
                   </span>
                 </div>
+
+                {guestMonitoringCounts.anyIssue > 0 && seatIssueFilter !== 'any-issue' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSeatIssueFilter('any-issue');
+                      setGuestTierFilter('all');
+                      setRsvpFilter('all');
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800 hover:text-amber-950 hover:underline whitespace-nowrap shrink-0"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span className="tabular-nums">
+                      {guestMonitoringCounts.anyIssue} tamu terdeteksi duplikat / bentrok kursi · Tampilkan
+                    </span>
+                  </button>
+                )}
               </div>
 
               {/* Main Data Grid */}
@@ -927,6 +1191,7 @@ match /rsvp_addresses/{hash} {
                 visibleFields={effectiveVisibleColumns}
                 statusField={effectiveStatusField}
                 paxField={effectivePaxField}
+                seatDiagnosticsMap={seatDiagnosticsMap}
                 loading={loading}
                 errorInfo={errorInfo}
                 dbDiagnostic={null}
@@ -940,10 +1205,7 @@ match /rsvp_addresses/{hash} {
                 onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
                 onDeleteGuest={(guest) => setDeletingGuestId(guest.id)}
                 onRetry={() => setReloadNonce((n) => n + 1)}
-                onResetFilters={() => {
-                  setSearchQuery('');
-                  setRsvpFilter('all');
-                }}
+                onResetFilters={handleResetGuestFilters}
                 onOpenSidebar={() => setMobileSidebarOpen(true)}
                 onSelectCollection={handleApplyCollectionPath}
                 onScanCollections={() => scanCommonCollections(databaseId)}
@@ -984,6 +1246,17 @@ match /rsvp_addresses/{hash} {
         collectionPath={collectionPath}
         onClose={() => setDeletingGuestId(null)}
         onConfirmDelete={handleConfirmDeleteGuest}
+      />
+
+      {/* Add Guest Modal (create-only, never overwrites existing real data) */}
+      <AddGuestModal
+        open={addModalOpen}
+        allRows={normalizedRows}
+        occupiedSeats={occupiedSeats}
+        databaseId={databaseId}
+        collectionPath={collectionPath}
+        onClose={() => setAddModalOpen(false)}
+        onSubmit={handleCreateGuest}
       />
 
       {/* Camera QR Check-In Modal */}

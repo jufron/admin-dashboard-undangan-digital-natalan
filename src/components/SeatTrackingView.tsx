@@ -13,10 +13,14 @@ import {
 import { FirestoreErrorInfo, NormalizedGuestRow, SeatRecord } from '../types/guest';
 import {
   buildSeatTrackingIndex,
+  buildSlotSearchText,
   buildVenueSlotKey,
+  detectGuestSeatTier,
   getColsForBlockRow,
+  SeatAreaTier,
   SeatSyncStatus,
   VENUE_BLOCKS,
+  VenueBlockNumber,
   VenueSeatSlot,
 } from '../lib/seat-layout';
 import { extractGuestPartyAndSeats } from '../lib/guest-details';
@@ -34,13 +38,18 @@ interface SeatTrackingViewProps {
   onReleaseOrphanSeat: (seatDocId: string) => Promise<void>;
 }
 
-type TrackingFilter =
+type TrackingStatusFilter =
   | 'all'
   | 'occupied'
   | 'empty'
-  | 'vip'
-  | 'panitia'
+  | 'duplicate'
+  | 'conflict'
+  | 'dup-ids'
+  | 'rsvp-only'
+  | 'seat-only'
   | 'mismatch';
+
+type TrackingBlockFilter = 'all' | 'extra' | VenueBlockNumber;
 
 function syncStatusMeta(status: SeatSyncStatus): {
   label: string;
@@ -72,7 +81,9 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
   onReleaseOrphanSeat,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeFilter, setActiveFilter] = useState<TrackingFilter>('all');
+  const [tierFilter, setTierFilter] = useState<'all' | SeatAreaTier>('all');
+  const [statusFilter, setStatusFilter] = useState<TrackingStatusFilter>('all');
+  const [blockFilter, setBlockFilter] = useState<TrackingBlockFilter>('all');
   const [selectedSlotKey, setSelectedSlotKey] = useState<string | null>(null);
   const [releasingSeatId, setReleasingSeatId] = useState<string | null>(null);
   const [checkingInGuestId, setCheckingInGuestId] = useState<string | null>(null);
@@ -87,37 +98,65 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
   const mismatchTotal =
     stats.rsvpOnlyCount + stats.seatOnlyCount + stats.conflictCount;
 
+  const slotSearchTextMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const slot of index.slotsByKey.values()) {
+      map.set(slot.key, buildSlotSearchText(slot));
+    }
+    for (const extra of index.extraSlots) {
+      map.set(extra.key, buildSlotSearchText(extra));
+    }
+    return map;
+  }, [index]);
+
+  const tierGuestCounts = useMemo(() => {
+    let reguler = 0;
+    let panitia = 0;
+    let vip = 0;
+    for (const guest of rows) {
+      const t = detectGuestSeatTier(guest);
+      if (t === 'vip') vip += 1;
+      else if (t === 'panitia') panitia += 1;
+      else reguler += 1;
+    }
+    return { reguler, panitia, vip };
+  }, [rows]);
+
   const q = searchQuery.trim().toLowerCase();
 
   const matchesSlotSearch = (slot: VenueSeatSlot): boolean => {
     if (!q) return true;
-    if (slot.displayLabel.toLowerCase().includes(q)) return true;
-    if (slot.key.toLowerCase().includes(q)) return true;
-    if (slot.rawSeatLabels.some((lbl) => lbl.toLowerCase().includes(q))) {
-      return true;
-    }
-    for (const owner of slot.rsvpOwners) {
-      if (owner.searchBlob.includes(q)) return true;
-    }
-    for (const sr of slot.seatRecords) {
-      if (
-        sr.id.toLowerCase().includes(q) ||
-        sr.uid.toLowerCase().includes(q) ||
-        (sr.guestName && sr.guestName.toLowerCase().includes(q))
-      ) {
-        return true;
-      }
-    }
-    return false;
+    const text = slotSearchTextMap.get(slot.key) ?? '';
+    return text.includes(q);
   };
 
-  const matchesSlotFilter = (slot: VenueSeatSlot): boolean => {
-    if (activeFilter === 'occupied') return slot.syncStatus !== 'empty';
-    if (activeFilter === 'empty') return slot.syncStatus === 'empty';
-    if (activeFilter === 'vip') return slot.tier === 'vip';
-    if (activeFilter === 'panitia') return slot.tier === 'panitia';
-    if (activeFilter === 'mismatch') {
+  const matchesSlotBlock = (slot: VenueSeatSlot): boolean => {
+    if (blockFilter === 'all') return true;
+    if (blockFilter === 'extra') return slot.block === null;
+    return slot.block === blockFilter;
+  };
+
+  const matchesSlotTier = (slot: VenueSeatSlot): boolean => {
+    if (tierFilter === 'all') return true;
+    if (slot.rsvpOwners.length > 0) {
+      return slot.rsvpOwners.some((o) => detectGuestSeatTier(o) === tierFilter);
+    }
+    return slot.tier === tierFilter;
+  };
+
+  const matchesSlotStatus = (slot: VenueSeatSlot): boolean => {
+    if (statusFilter === 'occupied') return slot.syncStatus !== 'empty';
+    if (statusFilter === 'empty') return slot.syncStatus === 'empty';
+    if (statusFilter === 'duplicate') return slot.hasDuplicateIssue;
+    if (statusFilter === 'conflict') return slot.syncStatus === 'conflict';
+    if (statusFilter === 'dup-ids') {
+      return slot.hasGuestDuplicateIds || slot.hasMultipleSeatDocs;
+    }
+    if (statusFilter === 'rsvp-only') return slot.syncStatus === 'rsvp-only';
+    if (statusFilter === 'seat-only') return slot.syncStatus === 'seat-only';
+    if (statusFilter === 'mismatch') {
       return (
+        slot.hasDuplicateIssue ||
         slot.syncStatus === 'rsvp-only' ||
         slot.syncStatus === 'seat-only' ||
         slot.syncStatus === 'conflict'
@@ -126,20 +165,62 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
     return true;
   };
 
+  const matchesSlotAllFilters = (slot: VenueSeatSlot): boolean =>
+    matchesSlotBlock(slot) &&
+    matchesSlotTier(slot) &&
+    matchesSlotStatus(slot) &&
+    matchesSlotSearch(slot);
+
+  const hasActiveFilters =
+    Boolean(q) ||
+    tierFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    blockFilter !== 'all';
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setTierFilter('all');
+    setStatusFilter('all');
+    setBlockFilter('all');
+  };
+
+  const filteredExtraSlots = useMemo(() => {
+    return index.extraSlots.filter(matchesSlotAllFilters);
+  }, [index.extraSlots, blockFilter, tierFilter, statusFilter, q, slotSearchTextMap]);
+
   const filteredTableSlots = useMemo(() => {
     return index.allOccupiedOrMismatchedSlots
-      .filter((slot) => matchesSlotFilter(slot) && matchesSlotSearch(slot))
+      .filter(matchesSlotAllFilters)
       .sort((a, b) => a.key.localeCompare(b.key, 'id', { numeric: true }));
-  }, [index.allOccupiedOrMismatchedSlots, activeFilter, q]);
+  }, [
+    index.allOccupiedOrMismatchedSlots,
+    blockFilter,
+    tierFilter,
+    statusFilter,
+    q,
+    slotSearchTextMap,
+  ]);
 
   const filteredUnseatedAreaGuests = useMemo(() => {
     return index.unseatedAreaGuests
       .filter((item) => {
-        if (activeFilter === 'empty' || activeFilter === 'mismatch') {
+        if (
+          statusFilter === 'empty' ||
+          statusFilter === 'mismatch' ||
+          statusFilter === 'duplicate' ||
+          statusFilter === 'conflict' ||
+          statusFilter === 'dup-ids' ||
+          statusFilter === 'rsvp-only' ||
+          statusFilter === 'seat-only'
+        ) {
           return false;
         }
-        if (activeFilter === 'vip' && item.tier !== 'vip') return false;
-        if (activeFilter === 'panitia' && item.tier !== 'panitia') return false;
+        if (tierFilter !== 'all' && item.tier !== tierFilter) return false;
+        if (blockFilter === 'extra' || blockFilter === 1) return false;
+        if (blockFilter === 4 && item.tier !== 'panitia') return false;
+        if ((blockFilter === 2 || blockFilter === 3) && item.tier !== 'vip') {
+          return false;
+        }
         if (!q) return true;
         const areaText =
           item.tier === 'vip'
@@ -150,7 +231,7 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
       .sort((a, b) =>
         a.guest.displayName.localeCompare(b.guest.displayName, 'id')
       );
-  }, [index.unseatedAreaGuests, activeFilter, q]);
+  }, [index.unseatedAreaGuests, blockFilter, tierFilter, statusFilter, q]);
 
   const totalListCount =
     filteredTableSlots.length + filteredUnseatedAreaGuests.length;
@@ -284,67 +365,157 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
         </div>
       )}
 
-      {/* Search & Filter Toolbar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-xl">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari nama tamu, pengikut, kode, atau kursi (misal Blok 1 / Baris 4 / B2-01-03)..."
-            className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-              aria-label="Hapus pencarian kursi"
+      {/* Search & Filter Toolbar (Read-Only Monitoring) */}
+      <div className="space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="relative flex-1 max-w-2xl">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari nama, kode, UID, atau kursi (mis. Blok 3 / Baris 4 / B3-04-06 / D2-04-04 / KANAN-05-06)..."
+              className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                aria-label="Hapus pencarian kursi"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              value={blockFilter === 'all' ? 'all' : String(blockFilter)}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === 'all' || v === 'extra') setBlockFilter(v);
+                else setBlockFilter(Number(v) as VenueBlockNumber);
+              }}
+              aria-label="Filter blok kursi"
+              className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-900/15 whitespace-nowrap shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+              <option value="all">Semua Blok</option>
+              <option value="1">Blok 1 · Kiri</option>
+              <option value="2">Blok 2 · Kiri Tengah</option>
+              <option value="3">Blok 3 · Kanan Tengah</option>
+              <option value="4">Blok 4 · Kanan Pojok</option>
+              <option value="extra">Luar Peta 4 Blok ({index.extraSlots.length})</option>
+            </select>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
-          {(
-            [
-              { id: 'all', label: 'Semua' },
-              {
-                id: 'occupied',
-                label: `Terisi (${
-                  stats.occupiedGuestSeats +
-                  stats.extraSeatCount +
-                  index.unseatedAreaGuests.length
-                })`,
-              },
-              { id: 'empty', label: 'Kosong' },
-              { id: 'vip', label: `VIP (${stats.vipTotalUsed}/${stats.vipCapacity})` },
-              {
-                id: 'panitia',
-                label: `Panitia (${stats.panitiaTotalUsed}/${stats.panitiaCapacity})`,
-              },
-              { id: 'mismatch', label: `Perlu Cek (${mismatchTotal})` },
-            ] as const
-          ).map((tab) => {
-            const active = activeFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveFilter(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 3-Type Guest Category Filter */}
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
+            {(
+              [
+                { id: 'all', label: 'Semua Tipe', count: rows.length },
+                { id: 'reguler', label: 'Tamu Biasa', count: tierGuestCounts.reguler },
+                { id: 'panitia', label: 'Panitia', count: tierGuestCounts.panitia },
+                { id: 'vip', label: 'VIP', count: tierGuestCounts.vip },
+              ] as const
+            ).map((tab) => {
+              const active = tierFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setTierFilter(tab.id)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}{' '}
+                  <span className="font-mono tabular-nums text-slate-400 ml-0.5">
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Seat Status & Duplicate Monitoring Filter */}
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
+            {(
+              [
+                { id: 'all', label: 'Semua' },
+                {
+                  id: 'occupied',
+                  label: `Terisi (${
+                    stats.occupiedGuestSeats +
+                    stats.extraSeatCount +
+                    index.unseatedAreaGuests.length
+                  })`,
+                },
+                { id: 'empty', label: 'Kosong' },
+                {
+                  id: 'duplicate',
+                  label: `Duplikat / Bentrok (${stats.duplicateIssueCount})`,
+                },
+                { id: 'conflict', label: `Bentrok (${stats.conflictCount})` },
+                { id: 'dup-ids', label: `ID Dobel B+D (${stats.duplicateRawIdCount})` },
+                { id: 'rsvp-only', label: `Hanya rsvps (${stats.rsvpOnlyCount})` },
+                { id: 'seat-only', label: `Yatim seats (${stats.seatOnlyCount})` },
+              ] as const
+            ).map((tab) => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
+
+        {(stats.duplicateIssueCount > 0 || mismatchTotal > 0) &&
+          statusFilter !== 'duplicate' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+              <span>Mode pantau baca-saja · Data tidak diubah otomatis.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('duplicate');
+                  setTierFilter('all');
+                  setBlockFilter('all');
+                }}
+                className="inline-flex items-center gap-1.5 font-medium text-amber-800 hover:text-amber-950 hover:underline whitespace-nowrap shrink-0"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="tabular-nums">
+                  {stats.duplicateIssueCount} kursi duplikat / bentrok terdeteksi · Sorot di peta &amp; tabel
+                </span>
+              </button>
+            </div>
+          )}
       </div>
 
       {/* 4-Block Venue Floorplan */}
@@ -446,9 +617,7 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                               const slot = index.slotsByKey.get(key)!;
                               const isSelected = selectedSlotKey === key;
                               const isOccupied = slot.syncStatus !== 'empty';
-                              const isMatchFilter = matchesSlotFilter(slot);
-                              const isMatchSearch = !q || matchesSlotSearch(slot);
-                              const dimmed = !isMatchFilter || (Boolean(q) && !isMatchSearch);
+                              const dimmed = !matchesSlotAllFilters(slot);
 
                               const primaryOwner = slot.rsvpOwners[0];
                               const tooltipText = isOccupied
@@ -469,18 +638,21 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                                 'bg-white border-slate-200 text-slate-700 hover:border-slate-900';
                               let labelText = String(colNum);
 
-                              if (slot.syncStatus === 'matched') {
-                                cellClass =
-                                  'bg-emerald-700 border-emerald-800 text-white hover:bg-emerald-800';
-                              } else if (slot.syncStatus === 'rsvp-only') {
-                                cellClass =
-                                  'bg-amber-600 border-amber-700 text-white hover:bg-amber-700';
-                              } else if (
+                              if (
                                 slot.syncStatus === 'seat-only' ||
                                 slot.syncStatus === 'conflict'
                               ) {
                                 cellClass =
                                   'bg-red-600 border-red-700 text-white hover:bg-red-700';
+                              } else if (slot.hasGuestDuplicateIds || slot.hasMultipleSeatDocs) {
+                                cellClass =
+                                  'bg-amber-600 border-amber-800 text-white hover:bg-amber-700';
+                              } else if (slot.syncStatus === 'matched') {
+                                cellClass =
+                                  'bg-emerald-700 border-emerald-800 text-white hover:bg-emerald-800';
+                              } else if (slot.syncStatus === 'rsvp-only') {
+                                cellClass =
+                                  'bg-amber-500 border-amber-600 text-white hover:bg-amber-600';
                               } else if (slot.tier === 'vip') {
                                 cellClass =
                                   'bg-amber-50 border-amber-300 text-amber-800 hover:border-amber-600';
@@ -602,6 +774,17 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                             {ps.companions.join(', ')}
                           </div>
                         )}
+
+                        {selectedSlot.duplicateRawIdsByGuest
+                          .filter((d) => d.guestId === owner.id)
+                          .map((d) => (
+                            <div
+                              key={d.guestId}
+                              className="text-[11px] font-mono text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1"
+                            >
+                              ID dobel di rsvps: {d.rawIds.join(' + ')}
+                            </div>
+                          ))}
 
                         <div className="flex flex-wrap items-center gap-2 pt-1">
                           <button
@@ -781,12 +964,16 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
       )}
 
       {/* Extra / Legacy Format Seats outside 4-Block Grid */}
-      {index.extraSlots.length > 0 && (
+      {filteredExtraSlots.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Kursi di Luar Peta 4 Blok ({index.extraSlots.length})
+                Kursi di Luar Peta 4 Blok ({filteredExtraSlots.length}
+                {filteredExtraSlots.length !== index.extraSlots.length
+                  ? ` dari ${index.extraSlots.length}`
+                  : ''}
+                )
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 Kursi dengan format lama (misal Sayap Kanan / kolom &gt; 7) atau label manual tetap ditampilkan di sini agar tidak terlewat.
@@ -794,7 +981,7 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            {index.extraSlots.map((slot) => {
+            {filteredExtraSlots.map((slot) => {
               const owner = slot.rsvpOwners[0];
               const isSelected = selectedSlotKey === slot.key;
               return (
@@ -1076,13 +1263,27 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                       </td>
                       <td className="py-3 px-3.5 text-xs whitespace-nowrap">
                         <div className={`font-semibold inline-flex items-center gap-1 ${syncMeta.colorClass}`}>
-                          {slot.syncStatus === 'matched' ? (
+                          {slot.syncStatus === 'matched' && !slot.hasDuplicateIssue ? (
                             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                           ) : (
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
                           )}
                           <span>{syncMeta.label}</span>
                         </div>
+                        {slot.hasGuestDuplicateIds && (
+                          <div className="mt-0.5 text-[11px] font-mono text-amber-800">
+                            ID dobel:{' '}
+                            {slot.duplicateRawIdsByGuest
+                              .map((d) => d.rawIds.join(' + '))
+                              .join('; ')}
+                          </div>
+                        )}
+                        {slot.hasMultipleSeatDocs && (
+                          <div className="mt-0.5 text-[11px] font-mono text-amber-800">
+                            {slot.seatRecords.length} dok seats:{' '}
+                            {slot.seatRecords.map((sr) => sr.id).join(', ')}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
