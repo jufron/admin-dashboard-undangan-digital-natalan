@@ -463,9 +463,6 @@ export async function releaseSeatDocument(
   }
 }
 
-export const MAX_SEATS_PER_GUEST = 3;
-export const MAX_COMPANIONS_PER_GUEST = 2;
-
 export async function updateGuestSeats(
   databaseId: string,
   collectionPath: string,
@@ -584,13 +581,14 @@ export async function updateGuestSeats(
         }
       }
 
+      const maxSeatsForGuest = Math.max(1, guest.paxCount);
       const effectiveMaxSeats = Math.max(
-        MAX_SEATS_PER_GUEST,
+        maxSeatsForGuest,
         prevByCanonical.size
       );
       if (finalSeatIds.length > effectiveMaxSeats) {
         throw new Error(
-          `Maksimal ${MAX_SEATS_PER_GUEST} kursi per tamu. Kurangi jumlah kursi yang dipilih sebelum menyimpan.`
+          `Maksimal ${maxSeatsForGuest} kursi sesuai jumlah peserta (${maxSeatsForGuest} orang). Kurangi jumlah kursi yang dipilih sebelum menyimpan.`
         );
       }
 
@@ -1280,19 +1278,14 @@ export async function createGuestRecord(
   const namaPendamping = input.namaPendamping
     .map((n) => n.trim())
     .filter(Boolean);
-  if (namaPendamping.length > MAX_COMPANIONS_PER_GUEST) {
-    throw new Error(
-      `Maksimal ${MAX_COMPANIONS_PER_GUEST} pendamping (total ${MAX_SEATS_PER_GUEST} orang per pendaftaran).`
-    );
-  }
   const jumlahPeserta = 1 + namaPendamping.length;
 
   const cleanSeatIds = Array.from(
     new Set(input.seatIds.map((s) => s.trim()).filter(Boolean))
   );
-  if (cleanSeatIds.length > MAX_SEATS_PER_GUEST) {
+  if (cleanSeatIds.length > jumlahPeserta) {
     throw new Error(
-      `Maksimal ${MAX_SEATS_PER_GUEST} kursi per pendaftaran.`
+      `Maksimal ${jumlahPeserta} kursi sesuai jumlah peserta (${jumlahPeserta} orang).`
     );
   }
   const cleanSeatLabels = cleanSeatIds.map((id, idx) => {

@@ -15,8 +15,6 @@ import {
 import { NormalizedGuestRow, SeatRecord } from '../types/guest';
 import {
   CreateGuestInput,
-  MAX_COMPANIONS_PER_GUEST,
-  MAX_SEATS_PER_GUEST,
   normalizeCanonicalPhone,
   TARGET_PROJECT_ID,
 } from '../lib/firebase';
@@ -161,12 +159,6 @@ export const AddGuestModal: React.FC<AddGuestModalProps> = ({
   const handleAddCompanion = () => {
     const clean = companionInput.trim();
     if (!clean) return;
-    if (namaPendamping.length >= MAX_COMPANIONS_PER_GUEST) {
-      setErrorMsg(
-        `Maksimal ${MAX_COMPANIONS_PER_GUEST} pendamping (total ${MAX_SEATS_PER_GUEST} orang per pendaftaran).`
-      );
-      return;
-    }
     setErrorMsg(null);
     setNamaPendamping((prev) => [...prev, clean]);
     setCompanionInput('');
@@ -185,9 +177,9 @@ export const AddGuestModal: React.FC<AddGuestModalProps> = ({
       setSelectedSeatIds((prev) => prev.filter((id) => id !== key));
       return;
     }
-    if (selectedSeatIds.length >= MAX_SEATS_PER_GUEST) {
+    if (selectedSeatIds.length >= totalPax) {
       setErrorMsg(
-        `Maksimal ${MAX_SEATS_PER_GUEST} kursi per pendaftaran.`
+        `Maksimal ${totalPax} kursi sesuai jumlah peserta (${totalPax} orang). Tambah pengikut terlebih dahulu jika perlu kursi lebih.`
       );
       return;
     }
@@ -207,6 +199,12 @@ export const AddGuestModal: React.FC<AddGuestModalProps> = ({
     e.preventDefault();
     if (!namaLengkap.trim()) {
       setErrorMsg('Nama lengkap tamu wajib diisi.');
+      return;
+    }
+    if (selectedSeatIds.length > totalPax) {
+      setErrorMsg(
+        `Jumlah kursi dipilih (${selectedSeatIds.length}) melebihi kapasitas peserta (${totalPax} orang). Lepas kursi berlebih atau tambah pengikut terlebih dahulu.`
+      );
       return;
     }
 
@@ -491,14 +489,13 @@ service cloud.firestore {
                   Pengikut / Yang Bersama (opsional)
                 </label>
                 <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                  Total: {totalPax}/{MAX_SEATS_PER_GUEST} pax
+                  Total: {totalPax} pax (tanpa batas)
                 </span>
               </div>
               <div className="flex gap-2">
                 <input
                   id="add-guest-companion"
                   type="text"
-                  disabled={namaPendamping.length >= MAX_COMPANIONS_PER_GUEST}
                   value={companionInput}
                   onChange={(e) => setCompanionInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -507,20 +504,13 @@ service cloud.firestore {
                       handleAddCompanion();
                     }
                   }}
-                  placeholder={
-                    namaPendamping.length >= MAX_COMPANIONS_PER_GUEST
-                      ? `Batas maksimal ${MAX_SEATS_PER_GUEST} orang tercapai`
-                      : 'Ketik nama pendamping lalu klik Tambah'
-                  }
-                  className="flex-1 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 disabled:bg-slate-50 disabled:text-slate-400"
+                  placeholder="Ketik nama pendamping lalu klik Tambah"
+                  className="flex-1 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
                 />
                 <button
                   type="button"
                   onClick={handleAddCompanion}
-                  disabled={
-                    !companionInput.trim() ||
-                    namaPendamping.length >= MAX_COMPANIONS_PER_GUEST
-                  }
+                  disabled={!companionInput.trim()}
                   className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -559,12 +549,12 @@ service cloud.firestore {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-medium text-slate-700">
-                    Pilih Kursi (opsional)
+                    Pilih Kursi (opsional · maks. {totalPax} kursi sesuai peserta)
                   </div>
                   <div className="text-[11px] text-slate-500">
                     {kategoriTamu === 'reguler'
-                      ? 'Kursi yang sudah terisi otomatis terkunci.'
-                      : `Untuk ${kategoriTamu.toUpperCase()}, nomor kursi boleh dikosongkan dan tetap muncul di Tracking Kursi.`}
+                      ? `Terpilih ${selectedSeatIds.length}/${totalPax} kursi · Kursi yang sudah terisi otomatis terkunci.`
+                      : `Terpilih ${selectedSeatIds.length}/${totalPax} kursi · Untuk ${kategoriTamu.toUpperCase()}, nomor kursi boleh dikosongkan dan tetap muncul di Tracking Kursi.`}
                   </div>
                 </div>
                 <button
@@ -577,7 +567,7 @@ service cloud.firestore {
                     {showSeatPicker
                       ? 'Sembunyikan Peta'
                       : selectedSeatIds.length > 0
-                      ? `Ubah Kursi (${selectedSeatIds.length})`
+                      ? `Ubah Kursi (${selectedSeatIds.length}/${totalPax})`
                       : 'Pilih dari Peta'}
                   </span>
                 </button>
@@ -590,11 +580,12 @@ service cloud.firestore {
                       <button
                         key={id}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setErrorMsg(null);
                           setSelectedSeatIds((prev) =>
                             prev.filter((item) => item !== id)
-                          )
-                        }
+                          );
+                        }}
                         className="inline-flex items-center gap-1 px-2 py-1 bg-slate-50 border border-slate-200 rounded text-xs font-mono text-slate-900 hover:border-red-300 hover:text-red-700"
                       >
                         <span>{labelForSeatKey(id)}</span>
@@ -602,10 +593,16 @@ service cloud.firestore {
                       </button>
                     ))}
                   </div>
-                  {selectedSeatIds.length !== totalPax && (
-                    <div className="text-[11px] text-amber-700">
-                      Catatan: jumlah kursi ({selectedSeatIds.length}) berbeda dengan jumlah peserta ({totalPax} orang).
+                  {selectedSeatIds.length > totalPax ? (
+                    <div className="text-[11px] font-medium text-red-700">
+                      Melebihi kapasitas: dipilih {selectedSeatIds.length} kursi untuk {totalPax} orang. Lepas {selectedSeatIds.length - totalPax} kursi atau tambah pengikut.
                     </div>
+                  ) : (
+                    selectedSeatIds.length < totalPax && (
+                      <div className="text-[11px] text-amber-700">
+                        Catatan: dipilih {selectedSeatIds.length} dari maksimal {totalPax} kursi (sesuai {totalPax} peserta).
+                      </div>
+                    )
                   )}
                 </div>
               )}

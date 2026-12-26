@@ -930,8 +930,7 @@ export function buildSlotSearchText(slot: VenueSeatSlot): string {
 
 export function buildGuestSeatDiagnosticsMap(
   rows: NormalizedGuestRow[],
-  trackingIndex: SeatTrackingIndex,
-  maxSeatsPerGuest = 3
+  trackingIndex: SeatTrackingIndex
 ): Map<string, GuestSeatDiagnostic> {
   const map = new Map<string, GuestSeatDiagnostic>();
 
@@ -995,8 +994,9 @@ export function buildGuestSeatDiagnosticsMap(
     const hasDuplicateRawIds = duplicateIdGroups.length > 0;
     const hasConflict = conflictSeats.length > 0;
     const hasRsvpOnly = rsvpOnlyKeys.length > 0;
+    const maxSeatsForGuest = Math.max(1, guest.paxCount);
     const exceedsMaxSeats =
-      rawSeatIds.length > maxSeatsPerGuest || canonicalKeys.length > maxSeatsPerGuest;
+      rawSeatIds.length > maxSeatsForGuest || canonicalKeys.length > maxSeatsForGuest;
 
     const searchParts = [
       ...rawSeatIds.map(expandSeatTokenForSearch),

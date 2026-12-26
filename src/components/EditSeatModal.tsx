@@ -24,7 +24,7 @@ import {
   VENUE_BLOCKS,
   VenueBlockNumber,
 } from '../lib/seat-layout';
-import { MAX_SEATS_PER_GUEST, TARGET_PROJECT_ID } from '../lib/firebase';
+import { TARGET_PROJECT_ID } from '../lib/firebase';
 
 interface EditSeatModalProps {
   open: boolean;
@@ -154,6 +154,8 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
 
   if (!open || !guest) return null;
 
+  const maxSeatsForGuest = Math.max(1, guest.paxCount);
+
   const sortedSelectedIds = [...selectedIds].sort((a, b) =>
     a.localeCompare(b, 'id', { numeric: true })
   );
@@ -180,9 +182,9 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
       return;
     }
 
-    if (selectedIds.length >= MAX_SEATS_PER_GUEST) {
+    if (selectedIds.length >= maxSeatsForGuest) {
       setErrorMsg(
-        `Maksimal ${MAX_SEATS_PER_GUEST} kursi per tamu. Lepas salah satu kursi terlebih dahulu untuk mengganti posisi.`
+        `Maksimal ${maxSeatsForGuest} kursi sesuai jumlah peserta (${maxSeatsForGuest} orang). Lepas salah satu kursi terlebih dahulu untuk mengganti posisi.`
       );
       return;
     }
@@ -203,9 +205,9 @@ export const EditSeatModal: React.FC<EditSeatModalProps> = ({
     const resolved = resolveVenueSeat(val);
     const idToAdd = resolved ? resolved.canonicalKey : val;
     if (!selectedIds.includes(idToAdd)) {
-      if (selectedIds.length >= MAX_SEATS_PER_GUEST) {
+      if (selectedIds.length >= maxSeatsForGuest) {
         setErrorMsg(
-          `Maksimal ${MAX_SEATS_PER_GUEST} kursi per tamu. Lepas salah satu kursi terlebih dahulu.`
+          `Maksimal ${maxSeatsForGuest} kursi sesuai jumlah peserta (${maxSeatsForGuest} orang). Lepas salah satu kursi terlebih dahulu.`
         );
         return;
       }
@@ -301,7 +303,7 @@ service cloud.firestore {
                 </span>{' '}
                 · Terpilih:{' '}
                 <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                  {selectedIds.length}/{MAX_SEATS_PER_GUEST} kursi
+                  {selectedIds.length}/{maxSeatsForGuest} kursi
                 </span>
               </p>
             </div>

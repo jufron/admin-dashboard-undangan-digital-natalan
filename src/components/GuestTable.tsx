@@ -836,7 +836,7 @@ service cloud.firestore {
                               ))}
                               {seatDiag.exceedsMaxSeats && (
                                 <div className="text-amber-800 font-medium font-mono">
-                                  {seatDiag.rawSeatIds.length} ID ({seatDiag.canonicalKeys.length} posisi) · batas 3
+                                  {seatDiag.rawSeatIds.length} ID ({seatDiag.canonicalKeys.length} posisi) · batas {Math.max(1, row.paxCount)} pax
                                 </div>
                               )}
                             </div>

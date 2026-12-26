@@ -32,7 +32,6 @@ import {
   initAuth,
   logoutGoogle,
   markGuestCheckIn,
-  MAX_SEATS_PER_GUEST,
   releaseSeatDocument,
   scanCommonCollections,
   subscribeLockCollections,
@@ -299,12 +298,7 @@ function DashboardApp() {
   const occupiedSeatCount = seatTrackingIndex.stats.totalOccupiedOrSpecialSeats;
 
   const seatDiagnosticsMap = useMemo(
-    () =>
-      buildGuestSeatDiagnosticsMap(
-        normalizedRows,
-        seatTrackingIndex,
-        MAX_SEATS_PER_GUEST
-      ),
+    () => buildGuestSeatDiagnosticsMap(normalizedRows, seatTrackingIndex),
     [normalizedRows, seatTrackingIndex]
   );
 
@@ -1113,7 +1107,7 @@ match /rsvp_addresses/{hash} {
                   >
                     <option value="all">Monitoring Kursi: Semua</option>
                     <option value="any-issue">
-                      Duplikat / Bentrok / &gt;3 ID ({guestMonitoringCounts.anyIssue})
+                      Duplikat / Bentrok / &gt; Peserta ({guestMonitoringCounts.anyIssue})
                     </option>
                     <option value="conflict">
                       Bentrok Antar Tamu ({guestMonitoringCounts.conflict})
@@ -1122,7 +1116,7 @@ match /rsvp_addresses/{hash} {
                       ID Dobel B+D ({guestMonitoringCounts.duplicateIds})
                     </option>
                     <option value="over-3">
-                      &gt; 3 ID Kursi ({guestMonitoringCounts.over3})
+                      Kursi &gt; Jumlah Peserta ({guestMonitoringCounts.over3})
                     </option>
                     <option value="rsvp-only">
                       Belum Tercatat di seats ({guestMonitoringCounts.rsvpOnly})
