@@ -73,6 +73,7 @@ import { EditSeatModal } from './components/EditSeatModal';
 import { DeleteGuestModal } from './components/DeleteGuestModal';
 import { AddGuestModal } from './components/AddGuestModal';
 import { SeatTrackingView } from './components/SeatTrackingView';
+import { AnalyticsView } from './components/AnalyticsView';
 
 const STORAGE_COLLECTION_KEY = 'guest_dashboard_collection_path_v2';
 const STORAGE_RECENT_KEY = 'guest_dashboard_recent_collections';
@@ -742,7 +743,7 @@ function DashboardApp() {
 
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar (Clean 3-Zone Contract) */}
-        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sticky top-0 z-20">
+        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sticky top-0 z-20 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -755,6 +756,8 @@ function DashboardApp() {
             <h1 className="text-base sm:text-lg font-semibold text-slate-900 tracking-tight whitespace-nowrap truncate">
               {activePage === 'seats'
                 ? 'Tracking & Pencocokan Kursi'
+                : activePage === 'analytics'
+                ? 'Pusat Analitik'
                 : 'Daftar Tamu Undangan'}
             </h1>
           </div>
@@ -817,7 +820,7 @@ function DashboardApp() {
         {/* Main Content Viewport */}
         <main className="flex-1 p-4 sm:p-6 space-y-5 max-w-[1440px] w-full mx-auto">
           {exportFeedback && (
-            <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between gap-3">
+            <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between gap-3 print:hidden">
               <span>{exportFeedback}</span>
               <button
                 type="button"
@@ -831,7 +834,7 @@ function DashboardApp() {
           )}
 
           {deleteWarning && (
-            <div className="px-4 py-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start justify-between gap-3">
+            <div className="px-4 py-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start justify-between gap-3 print:hidden">
               <span className="leading-relaxed">{deleteWarning}</span>
               <button
                 type="button"
@@ -845,7 +848,7 @@ function DashboardApp() {
           )}
 
           {orphanLocks.length > 0 && (
-            <div className="px-4 py-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-2.5">
+            <div className="px-4 py-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-2.5 print:hidden">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -953,6 +956,23 @@ match /rsvp_addresses/{hash} {
               onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
               onToggleCheckIn={handleToggleCheckIn}
               onReleaseOrphanSeat={handleReleaseOrphanSeat}
+            />
+          ) : activePage === 'analytics' ? (
+            <AnalyticsView
+              rows={normalizedRows}
+              trackingIndex={seatTrackingIndex}
+              diagnosticsMap={seatDiagnosticsMap}
+              orphanLocks={orphanLocks}
+              occupiedSeats={occupiedSeats}
+              seatsError={seatsError}
+              loading={loading}
+              collectionPath={collectionPath}
+              onSelectGuest={(guest) => setSelectedGuestId(guest.id)}
+              onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
+              onExportFeedback={(message) => {
+                setExportFeedback(message);
+                setTimeout(() => setExportFeedback(null), 4000);
+              }}
             />
           ) : (
             <>

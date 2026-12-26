@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Armchair,
+  BarChart3,
   ChevronDown,
   ChevronRight,
   FolderOpen,
@@ -14,7 +15,7 @@ import { TARGET_PROJECT_ID } from '../lib/firebase';
 
 const PINNED_COLLECTION = 'rsvps';
 
-export type DashboardPage = 'guests' | 'seats';
+export type DashboardPage = 'guests' | 'seats' | 'analytics';
 
 interface SidebarProps {
   activePage: DashboardPage;
@@ -164,6 +165,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
             >
               {occupiedSeatCount}/300
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onChangePage('analytics');
+              onCloseMobile();
+            }}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+              activePage === 'analytics'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 shrink-0" />
+              <span>Pusat Analitik</span>
             </span>
           </button>
         </section>
@@ -368,13 +387,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <>
       {/* Desktop persistent sidebar */}
-      <aside className="hidden lg:block w-[248px] shrink-0 h-screen sticky top-0">
+      <aside className="hidden lg:block w-[248px] shrink-0 h-screen sticky top-0 print:hidden">
         {content}
       </aside>
 
       {/* Mobile slide-over drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
+        <div className="fixed inset-0 z-40 lg:hidden flex print:hidden">
           <div
             className="fixed inset-0 bg-slate-900/35"
             onClick={onCloseMobile}
