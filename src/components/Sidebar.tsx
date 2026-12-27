@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   Armchair,
   BarChart3,
+  Check,
   ChevronDown,
   ChevronRight,
   FolderOpen,
   Layers,
+  Link2,
   SlidersHorizontal,
   Users,
   X,
@@ -39,6 +41,8 @@ interface SidebarProps {
   onResetDefaultColumns: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  isPanitiaMode?: boolean;
+  onCopyPanitiaLink?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -63,9 +67,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onResetDefaultColumns,
   mobileOpen,
   onCloseMobile,
+  isPanitiaMode = false,
+  onCopyPanitiaLink,
 }) => {
   const [draftPath, setDraftPath] = useState(collectionPath);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   useEffect(() => {
     setDraftPath(collectionPath);
@@ -96,7 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="text-sm font-semibold text-slate-900 truncate">
-            Panel Tamu
+            {isPanitiaMode ? 'Panel Panitia' : 'Panel Tamu'}
           </div>
           <div className="text-xs text-slate-500 font-mono truncate mt-0.5">
             {TARGET_PROJECT_ID}
@@ -168,70 +175,125 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              onChangePage('analytics');
-              onCloseMobile();
-            }}
-            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
-              activePage === 'analytics'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              <span>Pusat Analitik</span>
-            </span>
-          </button>
-        </section>
-
-        <div className="border-t border-slate-200" />
-
-        {/* Collection Selection */}
-        <section className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
-            <span>Koleksi Data</span>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {quickCollections.map((item) => {
-              const active = item === collectionPath;
-              return (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => handleQuickSelect(item)}
-                  className={`px-3 py-1.5 text-xs font-mono rounded-md border transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  {item}
-                </button>
-              );
-            })}
-          </div>
-
-          <form onSubmit={handleSubmitCollection} className="flex gap-1.5">
-            <input
-              type="text"
-              value={draftPath}
-              onChange={(e) => setDraftPath(e.target.value)}
-              placeholder="Koleksi lain..."
-              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
-            />
+          {!isPanitiaMode && (
             <button
-              type="submit"
-              className="px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap"
+              type="button"
+              onClick={() => {
+                onChangePage('analytics');
+                onCloseMobile();
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activePage === 'analytics'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
             >
-              Buka
+              <span className="inline-flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 shrink-0" />
+                <span>Pusat Analitik</span>
+              </span>
             </button>
-          </form>
+          )}
         </section>
+
+        {isPanitiaMode ? (
+          <div className="px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-600 leading-relaxed">
+            Mode Panitia aktif. Anda dapat memindai QR, mencari &amp; memfilter tamu, mencentang hadir, dan mengedit kursi jika ada bentrok.
+          </div>
+        ) : (
+          <>
+            <div className="border-t border-slate-200" />
+
+            {/* Shareable Panitia Link */}
+            <section className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700">
+                Akses Panitia
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (onCopyPanitiaLink) {
+                    onCopyPanitiaLink();
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                    return;
+                  }
+                  try {
+                    const url = new URL(window.location.href);
+                    url.search = '?role=panitia';
+                    await navigator.clipboard.writeText(url.toString());
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                  } catch {
+                    // ignore clipboard restriction
+                  }
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:text-slate-900 transition-colors whitespace-nowrap"
+              >
+                {copiedLink ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span className="text-emerald-700">Link Tersalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Salin Link Panitia</span>
+                  </>
+                )}
+              </button>
+              <p className="text-[11px] text-slate-500 leading-snug">
+                Membuka mode khusus <span className="font-mono text-slate-700">?role=panitia</span> tanpa tombol hapus, tambah, dan ekspor.
+              </p>
+            </section>
+
+            <div className="border-t border-slate-200" />
+
+            {/* Collection Selection */}
+            <section className="space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
+                <span>Koleksi Data</span>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {quickCollections.map((item) => {
+                  const active = item === collectionPath;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => handleQuickSelect(item)}
+                      className={`px-3 py-1.5 text-xs font-mono rounded-md border transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <form onSubmit={handleSubmitCollection} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={draftPath}
+                  onChange={(e) => setDraftPath(e.target.value)}
+                  placeholder="Koleksi lain..."
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap"
+                >
+                  Buka
+                </button>
+              </form>
+            </section>
+          </>
+        )}
 
         {/* Visible Columns (only on guests table view) */}
         {activePage === 'guests' && schema.fields.length > 0 && (
@@ -291,95 +353,99 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </>
         )}
 
-        <div className="border-t border-slate-200" />
+        {!isPanitiaMode && (
+          <>
+            <div className="border-t border-slate-200" />
 
-        {/* Collapsible Advanced Options */}
-        <section className="space-y-3">
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((prev) => !prev)}
-            className="flex items-center justify-between w-full text-xs font-medium text-slate-600 hover:text-slate-900"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Pengaturan Lanjutan</span>
-            </span>
-            {showAdvanced ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
-          </button>
+            {/* Collapsible Advanced Options */}
+            <section className="space-y-3">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((prev) => !prev)}
+                className="flex items-center justify-between w-full text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Pengaturan Lanjutan</span>
+                </span>
+                {showAdvanced ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+              </button>
 
-          {showAdvanced && (
-            <div className="space-y-3 pt-1">
-              {schema.fields.length > 0 && (
-                <>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-500">
-                      Field Nama Tamu
-                    </label>
-                    <select
-                      value={nameField ?? ''}
-                      onChange={(e) => onChangeNameField(e.target.value || null)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900"
-                    >
-                      <option value="">Otomatis</option>
-                      {schema.fields.map((f) => (
-                        <option key={f.key} value={f.key}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </select>
+              {showAdvanced && (
+                <div className="space-y-3 pt-1">
+                  {schema.fields.length > 0 && (
+                    <>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">
+                          Field Nama Tamu
+                        </label>
+                        <select
+                          value={nameField ?? ''}
+                          onChange={(e) => onChangeNameField(e.target.value || null)}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900"
+                        >
+                          <option value="">Otomatis</option>
+                          {schema.fields.map((f) => (
+                            <option key={f.key} value={f.key}>
+                              {f.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">
+                          Field Status RSVP
+                        </label>
+                        <select
+                          value={statusField ?? ''}
+                          onChange={(e) => onChangeStatusField(e.target.value || null)}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900"
+                        >
+                          <option value="">Otomatis (Terdaftar)</option>
+                          {schema.fields.map((f) => (
+                            <option key={f.key} value={f.key}>
+                              {f.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">
+                          Field Jumlah Peserta (Pax)
+                        </label>
+                        <select
+                          value={paxField ?? ''}
+                          onChange={(e) => onChangePaxField(e.target.value || null)}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900"
+                        >
+                          <option value="">Default 1 Pax</option>
+                          {schema.fields.map((f) => (
+                            <option key={f.key} value={f.key}>
+                              {f.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="space-y-1 pt-1">
+                    <div className="text-[11px] text-slate-500">Database ID</div>
+                    <div className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-600 break-all">
+                      {databaseId}
+                    </div>
                   </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-500">
-                      Field Status RSVP
-                    </label>
-                    <select
-                      value={statusField ?? ''}
-                      onChange={(e) => onChangeStatusField(e.target.value || null)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900"
-                    >
-                      <option value="">Otomatis (Terdaftar)</option>
-                      {schema.fields.map((f) => (
-                        <option key={f.key} value={f.key}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-500">
-                      Field Jumlah Peserta (Pax)
-                    </label>
-                    <select
-                      value={paxField ?? ''}
-                      onChange={(e) => onChangePaxField(e.target.value || null)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900"
-                    >
-                      <option value="">Default 1 Pax</option>
-                      {schema.fields.map((f) => (
-                        <option key={f.key} value={f.key}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </>
-              )}
-
-              <div className="space-y-1 pt-1">
-                <div className="text-[11px] text-slate-500">Database ID</div>
-                <div className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-600 break-all">
-                  {databaseId}
                 </div>
-              </div>
-            </div>
-          )}
-        </section>
+              )}
+            </section>
+          </>
+        )}
       </div>
     </div>
   );

@@ -56,6 +56,7 @@ interface GuestTableProps {
   onOpenSidebar: () => void;
   onSelectCollection: (path: string) => void;
   onScanCollections: () => Promise<DiscoveredCollection[]>;
+  canDelete?: boolean;
 }
 
 export const GuestTable: React.FC<GuestTableProps> = ({
@@ -82,6 +83,7 @@ export const GuestTable: React.FC<GuestTableProps> = ({
   onOpenSidebar,
   onSelectCollection,
   onScanCollections,
+  canDelete = true,
 }) => {
   const [copiedRule, setCopiedRule] = useState(false);
   const [copiedUpdateRule, setCopiedUpdateRule] = useState(false);
@@ -867,18 +869,20 @@ service cloud.firestore {
                           <Armchair className="w-3.5 h-3.5 text-slate-600 shrink-0" />
                           <span>Edit Kursi</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteGuest(row);
-                          }}
-                          title="Hapus tamu dan lepaskan kursi"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 hover:text-red-800 transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Hapus</span>
-                        </button>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteGuest(row);
+                            }}
+                            title="Hapus tamu dan lepaskan kursi"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 hover:text-red-800 transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Hapus</span>
+                          </button>
+                        )}
                       </div>
                     </td>
                     <td className="py-3 px-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">

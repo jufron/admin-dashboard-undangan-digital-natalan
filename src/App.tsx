@@ -99,9 +99,27 @@ function loadStoredArray(key: string): string[] {
   }
 }
 
+function detectPanitiaModeFromUrl(): boolean {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const values = [
+      params.get('role'),
+      params.get('mode'),
+      params.get('kategori'),
+      params.get('category'),
+    ];
+    return values.some(
+      (v) => typeof v === 'string' && v.trim().toLowerCase() === 'panitia'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function DashboardApp() {
+  const isPanitiaMode = useMemo(() => detectPanitiaModeFromUrl(), []);
   const [collectionPath, setCollectionPath] = useState<string>(() =>
-    loadStoredString(STORAGE_COLLECTION_KEY, 'rsvps')
+    isPanitiaMode ? 'rsvps' : loadStoredString(STORAGE_COLLECTION_KEY, 'rsvps')
   );
   const [recentCollections, setRecentCollections] = useState<string[]>(() =>
     loadStoredArray(STORAGE_RECENT_KEY)
@@ -507,7 +525,29 @@ function DashboardApp() {
     sortDir,
   ]);
 
+  const handleChangePage = (page: DashboardPage) => {
+    if (isPanitiaMode && page === 'analytics') return;
+    setActivePage(page);
+  };
+
+  const handleCopyPanitiaLink = async () => {
+    try {
+      const url = new URL(window.location.href);
+      url.search = '?role=panitia';
+      await navigator.clipboard.writeText(url.toString());
+      setExportFeedback(
+        `Link khusus Mode Panitia berhasil disalin: ${url.toString()}`
+      );
+      setTimeout(() => setExportFeedback(null), 4000);
+    } catch {
+      const fallbackUrl = `${window.location.origin}${window.location.pathname}?role=panitia`;
+      setExportFeedback(`Salin manual link panitia: ${fallbackUrl}`);
+      setTimeout(() => setExportFeedback(null), 6000);
+    }
+  };
+
   const handleApplyCollectionPath = (nextPath: string) => {
+    if (isPanitiaMode) return;
     const trimmed = nextPath.trim();
     if (!trimmed) return;
     setCollectionPath(trimmed);
@@ -590,6 +630,7 @@ function DashboardApp() {
   };
 
   const handleCreateGuest = async (input: CreateGuestInput) => {
+    if (isPanitiaMode) return;
     setDeleteWarning(null);
     const result = await createGuestRecord(
       databaseId,
@@ -615,6 +656,7 @@ function DashboardApp() {
   };
 
   const handleConfirmDeleteGuest = async (guest: NormalizedGuestRow) => {
+    if (isPanitiaMode) return;
     setDeleteWarning(null);
     const result = await deleteGuestAndReleaseSeats(
       databaseId,
@@ -651,7 +693,7 @@ function DashboardApp() {
   };
 
   const handleCleanupOrphanLocks = async () => {
-    if (orphanLocks.length === 0 || cleaningLocks) return;
+    if (isPanitiaMode || orphanLocks.length === 0 || cleaningLocks) return;
     setCleaningLocks(true);
     setLockCleanupError(null);
     try {
@@ -672,13 +714,14 @@ function DashboardApp() {
   };
 
   const handleReleaseOrphanSeat = async (seatDocId: string) => {
+    if (isPanitiaMode) return;
     await releaseSeatDocument(databaseId, seatDocId);
     setExportFeedback(`Dokumen kursi seats/${seatDocId} berhasil dilepaskan dari Firestore.`);
     setTimeout(() => setExportFeedback(null), 3500);
   };
 
   const handleExportExcel = () => {
-    if (filteredAndSortedRows.length === 0) return;
+    if (isPanitiaMode || filteredAndSortedRows.length === 0) return;
     const fileName = exportGuestsToExcel(
       filteredAndSortedRows,
       effectiveVisibleColumns,
@@ -689,6 +732,7 @@ function DashboardApp() {
   };
 
   const handleOpenSheetsModal = async () => {
+    if (isPanitiaMode) return;
     const existingToken = await getAccessToken();
     if (!existingToken) {
       setAccessToken(null);
@@ -718,8 +762,8 @@ function DashboardApp() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
       <Sidebar
-        activePage={activePage}
-        onChangePage={setActivePage}
+        activePage={isPanitiaMode && activePage === 'analytics' ? 'guests' : activePage}
+        onChangePage={handleChangePage}
         guestCount={normalizedRows.length}
         occupiedSeatCount={occupiedSeatCount}
         collectionPath={collectionPath}
@@ -739,6 +783,8 @@ function DashboardApp() {
         onResetDefaultColumns={handleResetDefaultColumns}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
+        isPanitiaMode={isPanitiaMode}
+        onCopyPanitiaLink={handleCopyPanitiaLink}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -794,26 +840,30 @@ function DashboardApp() {
               <QrCode className="w-3.5 h-3.5" />
               <span>Scan QR</span>
             </button>
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              disabled={filteredAndSortedRows.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-              title="Unduh Excel (.xlsx)"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Unduh Excel</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenSheetsModal}
-              disabled={filteredAndSortedRows.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-              title="Ekspor ke Google Sheets"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Google Sheets</span>
-            </button>
+            {!isPanitiaMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  disabled={filteredAndSortedRows.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  title="Unduh Excel (.xlsx)"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Unduh Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenSheetsModal}
+                  disabled={filteredAndSortedRows.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  title="Ekspor ke Google Sheets"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Google Sheets</span>
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -847,7 +897,7 @@ function DashboardApp() {
             </div>
           )}
 
-          {orphanLocks.length > 0 && (
+          {!isPanitiaMode && orphanLocks.length > 0 && (
             <div className="px-4 py-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-2.5 print:hidden">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5">
@@ -956,8 +1006,9 @@ match /rsvp_addresses/{hash} {
               onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
               onToggleCheckIn={handleToggleCheckIn}
               onReleaseOrphanSeat={handleReleaseOrphanSeat}
+              canReleaseOrphan={!isPanitiaMode}
             />
-          ) : activePage === 'analytics' ? (
+          ) : !isPanitiaMode && activePage === 'analytics' ? (
             <AnalyticsView
               rows={normalizedRows}
               trackingIndex={seatTrackingIndex}
@@ -1016,14 +1067,16 @@ match /rsvp_addresses/{hash} {
                       <Keyboard className="w-3.5 h-3.5" />
                       <span>Cek Kode</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setAddModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Tambah Data</span>
-                    </button>
+                    {!isPanitiaMode && (
+                      <button
+                        type="button"
+                        onClick={() => setAddModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Tambah Data</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setReloadNonce((n) => n + 1)}
@@ -1176,7 +1229,9 @@ match /rsvp_addresses/{hash} {
                   dokumen
                   <span className="hidden sm:inline">
                     {' '}
-                    · Mode pantau baca-saja (tidak mengubah data otomatis)
+                    {isPanitiaMode
+                      ? '· Mode Panitia (Hapus & tambah data nonaktif)'
+                      : '· Mode pantau baca-saja (tidak mengubah data otomatis)'}
                   </span>
                 </div>
 
@@ -1223,6 +1278,7 @@ match /rsvp_addresses/{hash} {
                 onOpenSidebar={() => setMobileSidebarOpen(true)}
                 onSelectCollection={handleApplyCollectionPath}
                 onScanCollections={() => scanCommonCollections(databaseId)}
+                canDelete={!isPanitiaMode}
               />
             </>
           )}
@@ -1238,6 +1294,7 @@ match /rsvp_addresses/{hash} {
         onToggleCheckIn={handleToggleCheckIn}
         onEditSeats={(guest) => setEditingSeatGuestId(guest.id)}
         onDeleteGuest={(guest) => setDeletingGuestId(guest.id)}
+        canDelete={!isPanitiaMode}
       />
 
       {/* Edit Seat Modal */}
@@ -1252,26 +1309,30 @@ match /rsvp_addresses/{hash} {
         onSaveSeats={handleSaveSeats}
       />
 
-      {/* Delete Guest Confirmation Modal */}
-      <DeleteGuestModal
-        open={Boolean(deletingGuest)}
-        guest={deletingGuest}
-        databaseId={databaseId}
-        collectionPath={collectionPath}
-        onClose={() => setDeletingGuestId(null)}
-        onConfirmDelete={handleConfirmDeleteGuest}
-      />
+      {/* Delete Guest Confirmation Modal (Admin Only) */}
+      {!isPanitiaMode && (
+        <DeleteGuestModal
+          open={Boolean(deletingGuest)}
+          guest={deletingGuest}
+          databaseId={databaseId}
+          collectionPath={collectionPath}
+          onClose={() => setDeletingGuestId(null)}
+          onConfirmDelete={handleConfirmDeleteGuest}
+        />
+      )}
 
-      {/* Add Guest Modal (create-only, never overwrites existing real data) */}
-      <AddGuestModal
-        open={addModalOpen}
-        allRows={normalizedRows}
-        occupiedSeats={occupiedSeats}
-        databaseId={databaseId}
-        collectionPath={collectionPath}
-        onClose={() => setAddModalOpen(false)}
-        onSubmit={handleCreateGuest}
-      />
+      {/* Add Guest Modal (Admin Only) */}
+      {!isPanitiaMode && (
+        <AddGuestModal
+          open={addModalOpen}
+          allRows={normalizedRows}
+          occupiedSeats={occupiedSeats}
+          databaseId={databaseId}
+          collectionPath={collectionPath}
+          onClose={() => setAddModalOpen(false)}
+          onSubmit={handleCreateGuest}
+        />
+      )}
 
       {/* Camera QR Check-In Modal */}
       <QrCheckInModal
@@ -1288,19 +1349,21 @@ match /rsvp_addresses/{hash} {
         onToggleCheckIn={handleToggleCheckIn}
       />
 
-      {/* Google Sheets Export Modal */}
-      <GoogleSheetsModal
-        open={sheetsModalOpen}
-        onClose={() => setSheetsModalOpen(false)}
-        rows={filteredAndSortedRows}
-        columns={effectiveVisibleColumns}
-        collectionPath={collectionPath}
-        googleUser={googleUser}
-        accessToken={accessToken}
-        isSigningIn={isSigningIn}
-        onGoogleSignIn={handleGoogleSignIn}
-        onGoogleLogout={handleGoogleLogout}
-      />
+      {/* Google Sheets Export Modal (Admin Only) */}
+      {!isPanitiaMode && (
+        <GoogleSheetsModal
+          open={sheetsModalOpen}
+          onClose={() => setSheetsModalOpen(false)}
+          rows={filteredAndSortedRows}
+          columns={effectiveVisibleColumns}
+          collectionPath={collectionPath}
+          googleUser={googleUser}
+          accessToken={accessToken}
+          isSigningIn={isSigningIn}
+          onGoogleSignIn={handleGoogleSignIn}
+          onGoogleLogout={handleGoogleLogout}
+        />
+      )}
     </div>
   );
 }

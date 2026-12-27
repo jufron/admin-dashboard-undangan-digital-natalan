@@ -12,6 +12,7 @@ interface DocumentDrawerProps {
   onToggleCheckIn: (guest: NormalizedGuestRow, nextCheckedIn: boolean) => Promise<void>;
   onEditSeats: (guest: NormalizedGuestRow) => void;
   onDeleteGuest: (guest: NormalizedGuestRow) => void;
+  canDelete?: boolean;
 }
 
 export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
@@ -22,6 +23,7 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
   onToggleCheckIn,
   onEditSeats,
   onDeleteGuest,
+  canDelete = true,
 }) => {
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -308,19 +310,21 @@ export const DocumentDrawer: React.FC<DocumentDrawerProps> = ({
           </div>
 
           {/* Delete Guest Action */}
-          <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
-            <span className="text-xs text-slate-500">
-              Hapus tamu &amp; lepaskan kursinya dari database
-            </span>
-            <button
-              type="button"
-              onClick={() => onDeleteGuest(guest)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 hover:text-red-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Hapus Tamu</span>
-            </button>
-          </div>
+          {canDelete && (
+            <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-500">
+                Hapus tamu &amp; lepaskan kursinya dari database
+              </span>
+              <button
+                type="button"
+                onClick={() => onDeleteGuest(guest)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 hover:text-red-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Hapus Tamu</span>
+              </button>
+            </div>
+          )}
         </div>
       </aside>
     </div>

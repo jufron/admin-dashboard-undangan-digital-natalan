@@ -36,6 +36,7 @@ interface SeatTrackingViewProps {
   onEditSeats: (guest: NormalizedGuestRow) => void;
   onToggleCheckIn: (guest: NormalizedGuestRow, nextCheckedIn: boolean) => Promise<void>;
   onReleaseOrphanSeat: (seatDocId: string) => Promise<void>;
+  canReleaseOrphan?: boolean;
 }
 
 type TrackingStatusFilter =
@@ -79,6 +80,7 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
   onEditSeats,
   onToggleCheckIn,
   onReleaseOrphanSeat,
+  canReleaseOrphan = true,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [tierFilter, setTierFilter] = useState<'all' | SeatAreaTier>('all');
@@ -246,6 +248,7 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
   }, [selectedSlotKey, index]);
 
   const handleReleaseSeat = async (seatDocId: string) => {
+    if (!canReleaseOrphan) return;
     setReleasingSeatId(seatDocId);
     setActionError(null);
     try {
@@ -933,7 +936,7 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                         {sr.label && <div>Label: {sr.label}</div>}
                       </div>
 
-                      {selectedSlot.rsvpOwners.length === 0 && (
+                      {canReleaseOrphan && selectedSlot.rsvpOwners.length === 0 && (
                         <button
                           type="button"
                           disabled={releasingSeatId === sr.id}
@@ -1313,7 +1316,7 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                               </button>
                             </>
                           )}
-                          {orphanSeat && (
+                          {canReleaseOrphan && orphanSeat && (
                             <button
                               type="button"
                               disabled={releasingSeatId === orphanSeat.id}
