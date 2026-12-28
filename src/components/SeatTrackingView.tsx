@@ -536,7 +536,13 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
               <span className="w-5 h-5 rounded bg-emerald-700 border border-emerald-800 inline-flex items-center justify-center text-[10px] font-mono font-bold text-white">
                 ✓
               </span>
-              Terisi Tamu (Cocok)
+              Terisi (Belum Hadir)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-5 h-5 rounded bg-sky-500 border border-sky-600 inline-flex items-center justify-center text-[10px] font-mono font-bold text-white">
+                ✓
+              </span>
+              Sudah Hadir (Check-In)
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-5 h-5 rounded bg-amber-50 border border-amber-300 inline-flex items-center justify-center text-[9px] font-semibold text-amber-800">
@@ -623,12 +629,21 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                               const dimmed = !matchesSlotAllFilters(slot);
 
                               const primaryOwner = slot.rsvpOwners[0];
+                              const isOwnerCheckedIn = slot.rsvpOwners.some(
+                                (owner) => owner.checkedIn
+                              );
+                              const checkInHint =
+                                slot.rsvpOwners.length > 0
+                                  ? isOwnerCheckedIn
+                                    ? ' · Sudah Hadir'
+                                    : ' · Belum Check-In'
+                                  : '';
                               const tooltipText = isOccupied
                                 ? `${slot.displayLabel} — ${
                                     primaryOwner
                                       ? `${primaryOwner.displayName} (${primaryOwner.paxCount} pax)`
                                       : slot.seatRecords[0]?.guestName || `UID ${slot.seatRecords[0]?.uid || '-'}`
-                                  } · ${syncStatusMeta(slot.syncStatus).label}`
+                                  } · ${syncStatusMeta(slot.syncStatus).label}${checkInHint}`
                                 : `${slot.displayLabel} · ${
                                     slot.tier === 'vip'
                                       ? 'VIP (Tersedia)'
@@ -651,8 +666,9 @@ export const SeatTrackingView: React.FC<SeatTrackingViewProps> = ({
                                 cellClass =
                                   'bg-amber-600 border-amber-800 text-white hover:bg-amber-700';
                               } else if (slot.syncStatus === 'matched') {
-                                cellClass =
-                                  'bg-emerald-700 border-emerald-800 text-white hover:bg-emerald-800';
+                                cellClass = isOwnerCheckedIn
+                                  ? 'bg-sky-500 border-sky-600 text-white hover:bg-sky-600'
+                                  : 'bg-emerald-700 border-emerald-800 text-white hover:bg-emerald-800';
                               } else if (slot.syncStatus === 'rsvp-only') {
                                 cellClass =
                                   'bg-amber-500 border-amber-600 text-white hover:bg-amber-600';
