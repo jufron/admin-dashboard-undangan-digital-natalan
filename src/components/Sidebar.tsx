@@ -198,7 +198,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {isPanitiaMode ? (
           <div className="px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-600 leading-relaxed">
-            Mode Panitia aktif. Anda dapat memindai QR, mencari &amp; memfilter tamu, mencentang hadir, dan mengedit kursi jika ada bentrok.
+            Mode Panitia aktif. Anda dapat memindai QR, mencari &amp; memfilter tamu, menambah tamu baru secara manual, mencentang hadir, dan mengedit kursi jika ada bentrok.
           </div>
         ) : (
           <>
@@ -243,7 +243,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </button>
               <p className="text-[11px] text-slate-500 leading-snug">
-                Membuka mode khusus <span className="font-mono text-slate-700">?role=panitia</span> tanpa tombol hapus, tambah, dan ekspor.
+                Membuka mode khusus <span className="font-mono text-slate-700">?kategory=panitia</span> (atau <span className="font-mono text-slate-700">?role=panitia</span>) tanpa tombol hapus dan ekspor.
               </p>
             </section>
 

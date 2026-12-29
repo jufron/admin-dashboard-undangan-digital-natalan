@@ -106,6 +106,7 @@ function detectPanitiaModeFromUrl(): boolean {
       params.get('role'),
       params.get('mode'),
       params.get('kategori'),
+      params.get('kategory'),
       params.get('category'),
     ];
     return values.some(
@@ -630,7 +631,6 @@ function DashboardApp() {
   };
 
   const handleCreateGuest = async (input: CreateGuestInput) => {
-    if (isPanitiaMode) return;
     setDeleteWarning(null);
     const result = await createGuestRecord(
       databaseId,
@@ -1067,16 +1067,14 @@ match /rsvp_addresses/{hash} {
                       <Keyboard className="w-3.5 h-3.5" />
                       <span>Cek Kode</span>
                     </button>
-                    {!isPanitiaMode && (
-                      <button
-                        type="button"
-                        onClick={() => setAddModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Tambah Data</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setAddModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Tambah Data</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setReloadNonce((n) => n + 1)}
@@ -1230,7 +1228,7 @@ match /rsvp_addresses/{hash} {
                   <span className="hidden sm:inline">
                     {' '}
                     {isPanitiaMode
-                      ? '· Mode Panitia (Hapus & tambah data nonaktif)'
+                      ? '· Mode Panitia (Hapus data nonaktif)'
                       : '· Mode pantau baca-saja (tidak mengubah data otomatis)'}
                   </span>
                 </div>
@@ -1321,18 +1319,16 @@ match /rsvp_addresses/{hash} {
         />
       )}
 
-      {/* Add Guest Modal (Admin Only) */}
-      {!isPanitiaMode && (
-        <AddGuestModal
-          open={addModalOpen}
-          allRows={normalizedRows}
-          occupiedSeats={occupiedSeats}
-          databaseId={databaseId}
-          collectionPath={collectionPath}
-          onClose={() => setAddModalOpen(false)}
-          onSubmit={handleCreateGuest}
-        />
-      )}
+      {/* Add Guest Modal (create-only, never overwrites or deletes existing real data) */}
+      <AddGuestModal
+        open={addModalOpen}
+        allRows={normalizedRows}
+        occupiedSeats={occupiedSeats}
+        databaseId={databaseId}
+        collectionPath={collectionPath}
+        onClose={() => setAddModalOpen(false)}
+        onSubmit={handleCreateGuest}
+      />
 
       {/* Camera QR Check-In Modal */}
       <QrCheckInModal
